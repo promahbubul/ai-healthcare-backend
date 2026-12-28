@@ -39,7 +39,7 @@ const recordSelect = {
 const toDate = (value: string | null | undefined) =>
   value === undefined ? undefined : value === null ? null : new Date(`${value}T00:00:00.000Z`);
 
-const activeShareWhere = (now = new Date()): Prisma.RecordShareWhereInput => ({
+export const activeShareWhere = (now = new Date()): Prisma.RecordShareWhereInput => ({
   revokedAt: null,
   OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
 });

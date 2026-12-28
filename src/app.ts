@@ -23,6 +23,7 @@ import { prescriptionRouter } from './modules/prescriptions/prescription.routes.
 import { devStorageRouter } from './modules/storage/dev-storage.routes.js';
 import { authRouter } from './modules/auth/auth.routes.js';
 import { doctorRouter } from './modules/doctors/doctor.routes.js';
+import { doctorPatientsRouter } from './modules/doctors/doctor-patients.routes.js';
 import { healthRouter } from './modules/health/health.routes.js';
 import { patientRouter } from './modules/patients/patient.routes.js';
 import { specialtyRouter } from './modules/specialties/specialty.routes.js';
@@ -71,6 +72,8 @@ export function createApp() {
   v1.use(apiLimiter);
   v1.use('/auth', authRouter);
   v1.use('/patients', patientRouter);
+  // Before /doctors, so "me" is never read as a doctor id.
+  v1.use('/doctors/me/patients', doctorPatientsRouter);
   v1.use('/doctors', doctorRouter);
   v1.use('/specialties', specialtyRouter);
   v1.use('/clinics', clinicRouter);

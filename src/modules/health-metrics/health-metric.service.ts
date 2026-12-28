@@ -235,7 +235,7 @@ export async function deleteOwnMetric(userId: string, id: string) {
  * them: from 24 h before a confirmed visit, during it, and until 7 days after
  * it is completed. Entering readings is allowed only during the visit.
  */
-async function assertCareRelationship(doctorUserId: string, patientId: string, mode: 'read' | 'write') {
+export async function assertCareRelationship(doctorUserId: string, patientId: string, mode: 'read' | 'write') {
   const doctor = await prisma.doctorProfile.findUnique({
     where: { userId: doctorUserId },
     select: { id: true, verificationStatus: true },
