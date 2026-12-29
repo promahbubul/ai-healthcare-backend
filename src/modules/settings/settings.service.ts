@@ -82,7 +82,7 @@ export async function updateSettings(adminId: string, input: z.infer<typeof upda
         actorId: adminId,
         action: 'SYSTEM_SETTINGS_CHANGED',
         resourceType: 'system_settings',
-        resourceId: keys.join(','),
+        // the changed keys are in the metadata; resourceId holds an id (36 characters at most)
         reason,
         ip,
         metadata: Object.fromEntries(keys.map((k) => [k, { from: before[k], to: changes[k] ?? null }])),

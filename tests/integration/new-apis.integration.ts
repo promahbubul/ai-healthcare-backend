@@ -264,6 +264,11 @@ r = await call('GET', '/admin/settings', { token: A });
 check('GET /admin/settings with the rules the server enforces (read-only)', ok(r) && r.body.data.readOnly.cancellationWindowMinutes === 60, r.body);
 r = await call('PATCH', '/admin/settings', { token: A, body: { supportPhone: '+8801700000000', emergencyHotline: '999', reason: 'Launch contacts' } });
 check('PATCH /admin/settings saves the support phone', ok(r) && r.body.data.supportPhone === '+8801700000000', r.body);
+r = await call('PATCH', '/admin/settings', {
+  token: A,
+  body: { supportEmail: 'help@example.com', supportPhone: '+8801700000000', emergencyHotline: '999', reason: 'All three at once' },
+});
+check('PATCH /admin/settings saves all three settings at once', ok(r) && r.body.data.supportEmail === 'help@example.com', r.body);
 r = await call('PATCH', '/admin/settings', { token: A, body: { supportEmail: 'not-an-email', reason: 'x test' } });
 check('a bad email → 400', r.status === 400, r.body);
 r = await call('GET', '/config');

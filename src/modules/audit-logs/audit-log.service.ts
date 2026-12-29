@@ -53,7 +53,8 @@ export async function listAuditLogs(
     ...(filters.resourceType ? { resourceType: filters.resourceType } : {}),
   };
   const [items, total] = await Promise.all([
-    prisma.auditLog.findMany({ where, orderBy: { createdAt: 'desc' }, ...toSkipTake(pagination) }),
+    // the actor's name so the dashboard can show who did it
+    prisma.auditLog.findMany({ where, include: { actor: { select: { fullName: true } } }, orderBy: { createdAt: 'desc' }, ...toSkipTake(pagination) }),
     prisma.auditLog.count({ where }),
   ]);
   return paginated(items, total, pagination);

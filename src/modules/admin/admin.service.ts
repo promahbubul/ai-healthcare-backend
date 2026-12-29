@@ -427,7 +427,13 @@ const adminAppointmentSelect = {
   completedAt: true,
   cancelledAt: true,
   cancelledById: true,
-  doctor: { select: { id: true, user: { select: { id: true, fullName: true } } } },
+  doctor: {
+    select: {
+      id: true,
+      user: { select: { id: true, fullName: true } },
+      specialties: { select: { specialty: { select: { name: true } } }, take: 1 },
+    },
+  },
   patient: { select: { id: true, user: { select: { id: true, fullName: true } } } },
   clinic: { select: { id: true, name: true, city: true } },
 } as const;
