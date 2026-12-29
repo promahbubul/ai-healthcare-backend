@@ -33,7 +33,12 @@ const documentView = (v: { id: string; documentStatus: string | null; documentMi
 
 export async function startCredentialUpload(userId: string, input: { mimeType: AllowedMime; sizeBytes: number }, ip?: string) {
   const profile = await getOwnDoctorProfile(userId);
-  const verification = await pendingVerification(profile.id);
+  return startCredentialUploadFor(userId, profile.id, input, ip);
+}
+
+/** Start the certificate upload for a doctor's application; `actorId` is the doctor, or an admin adding them. */
+export async function startCredentialUploadFor(actorId: string, doctorId: string, input: { mimeType: AllowedMime; sizeBytes: number }, ip?: string) {
+  const verification = await pendingVerification(doctorId);
   const maxBytes = maxUploadBytes();
   if (input.sizeBytes > maxBytes) throw new AppError(413, 'PAYLOAD_TOO_LARGE', `Files must be ${env.MAX_UPLOAD_MB} MB or smaller`);
 
@@ -42,7 +47,7 @@ export async function startCredentialUpload(userId: string, input: { mimeType: A
     await provider.remove(verification.documentKey).catch((err) => logger.warn({ err }, 'Could not delete the previous credential file'));
   }
   // Opaque key: no names or registration numbers in storage paths.
-  const key = `${env.STORAGE_FOLDER}/credentials/${profile.id}/${randomUUID()}`;
+  const key = `${env.STORAGE_FOLDER}/credentials/${doctorId}/${randomUUID()}`;
   await prisma.doctorVerification.update({
     where: { id: verification.id },
     data: {
@@ -56,13 +61,17 @@ export async function startCredentialUpload(userId: string, input: { mimeType: A
       extractedAt: null,
     },
   });
-  await recordAudit({ actorId: userId, action: 'CREDENTIAL_UPLOAD_STARTED', resourceType: RESOURCE, resourceId: verification.id, ip });
+  await recordAudit({ actorId, action: 'CREDENTIAL_UPLOAD_STARTED', resourceType: RESOURCE, resourceId: verification.id, ip });
   return { verificationId: verification.id, upload: provider.createUpload(key, maxBytes) };
 }
 
 export async function completeCredentialUpload(userId: string, ip?: string) {
   const profile = await getOwnDoctorProfile(userId);
-  const verification = await pendingVerification(profile.id);
+  return completeCredentialUploadFor(userId, profile.id, ip);
+}
+
+export async function completeCredentialUploadFor(actorId: string, doctorId: string, ip?: string) {
+  const verification = await pendingVerification(doctorId);
   if (verification.documentStatus === 'AVAILABLE') return documentView(verification);
   if (verification.documentStatus !== 'PENDING_UPLOAD' || !verification.documentKey) {
     throw AppError.conflict('Start the upload first', 'UPLOAD_NOT_STARTED');
@@ -80,7 +89,7 @@ export async function completeCredentialUpload(userId: string, ip?: string) {
   if (!result.ok) {
     await provider.remove(verification.documentKey).catch((err) => logger.error({ err }, 'Failed to delete rejected file'));
     await prisma.doctorVerification.update({ where: { id: verification.id }, data: { documentStatus: 'REJECTED' } });
-    await recordAudit({ actorId: userId, action: 'CREDENTIAL_REJECTED', resourceType: RESOURCE, resourceId: verification.id, ip, metadata: { reason: result.reason } });
+    await recordAudit({ actorId, action: 'CREDENTIAL_REJECTED', resourceType: RESOURCE, resourceId: verification.id, ip, metadata: { reason: result.reason } });
     throw new AppError(422, 'FILE_REJECTED', result.reason);
   }
 
@@ -88,7 +97,7 @@ export async function completeCredentialUpload(userId: string, ip?: string) {
     where: { id: verification.id },
     data: { documentStatus: 'AVAILABLE', documentMimeType: result.mimeType, documentUploadedAt: new Date() },
   });
-  await recordAudit({ actorId: userId, action: 'CREDENTIAL_UPLOADED', resourceType: RESOURCE, resourceId: verification.id, ip, metadata: { mimeType: result.mimeType } });
+  await recordAudit({ actorId, action: 'CREDENTIAL_UPLOADED', resourceType: RESOURCE, resourceId: verification.id, ip, metadata: { mimeType: result.mimeType } });
   return documentView(saved);
 }
 

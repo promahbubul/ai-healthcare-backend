@@ -25,9 +25,14 @@ export const applySchema = z
     credentialType: z.string().trim().min(2).max(100).default('MEDICAL_COUNCIL_REGISTRATION'),
     /** Reference to an uploaded credential document (filled in once uploads exist). */
     credentialRef: z.string().trim().max(255).optional(),
+    /** Claims a specialist degree; its certificate is then needed before approval. */
+    isSpecialist: z.boolean().default(false),
+    /** e.g. "FCPS (Medicine)", "MD (Cardiology)" */
+    specialistDegree: z.string().trim().min(2).max(150).optional(),
     ...profileFields,
   })
-  .strict();
+  .strict()
+  .refine((d) => !d.isSpecialist || !!d.specialistDegree, { message: 'Name your specialist degree', path: ['specialistDegree'] });
 
 export const updateDoctorSchema = z
   .object({
@@ -36,6 +41,15 @@ export const updateDoctorSchema = z
     autoConfirmBookings: z.boolean(),
   })
   .partial()
+  .strict();
+
+/** A paper the doctor (or an admin for them) is about to upload. */
+export const credentialUploadSchema = z
+  .object({
+    /** Declared by the client; the real type is detected after upload. */
+    mimeType: z.enum(['application/pdf', 'image/jpeg', 'image/png']),
+    sizeBytes: z.number().int().positive(),
+  })
   .strict();
 
 export type ApplyInput = z.infer<typeof applySchema>;

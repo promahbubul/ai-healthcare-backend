@@ -279,6 +279,8 @@ model User {
   mfaEnabledAt        DateTime?
   /// Last accepted TOTP time step, so a code cannot be replayed.
   mfaLastUsedStep     Int?
+  /// Set when an admin made the account with a temporary password; cleared once the user picks their own.
+  mustChangePassword  Boolean    @default(false)
   createdAt           DateTime   @default(now())
   updatedAt           DateTime   @updatedAt
 
@@ -378,12 +380,43 @@ model DoctorVerification {
   extraction         Json?
   extractionModel    String?                  @db.VarChar(100)
   extractedAt        DateTime?
+  /// The doctor claims a specialist degree (FCPS, MD, MS…); its certificate is then required.
+  isSpecialist       Boolean                  @default(false)
+  specialistDegree   String?                  @db.VarChar(150)
+  /// Admin who added this doctor in person; null when the doctor applied in the app.
+  createdByAdminId   String?                  @db.Char(36)
 
-  doctor   DoctorProfile @relation(fields: [doctorId], references: [id], onDelete: Cascade)
-  reviewer User?         @relation("VerificationReviewer", fields: [reviewerId], references: [id])
+  doctor    DoctorProfile          @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+  reviewer  User?                  @relation("VerificationReviewer", fields: [reviewerId], references: [id])
+  documents VerificationDocument[]
 
   @@index([status, createdAt])
   @@map("doctor_verifications")
+}
+
+enum VerificationDocumentKind {
+  NID_FRONT
+  NID_BACK
+  SPECIALIST_DEGREE
+}
+
+/// Identity and degree papers for an application. The BMDC certificate stays on DoctorVerification.
+model VerificationDocument {
+  id             String                   @id @default(uuid()) @db.Char(36)
+  verificationId String                   @db.Char(36)
+  kind           VerificationDocumentKind
+  /// Storage key, never a public URL.
+  key            String                   @db.VarChar(255)
+  /// PENDING_UPLOAD, AVAILABLE or REJECTED.
+  status         String                   @db.VarChar(20)
+  mimeType       String                   @db.VarChar(100)
+  uploadedAt     DateTime?
+  createdAt      DateTime                 @default(now())
+
+  verification DoctorVerification @relation(fields: [verificationId], references: [id], onDelete: Cascade)
+
+  @@unique([verificationId, kind])
+  @@map("verification_documents")
 }
 
 // ─────────────────────────── Patient ────────────────────────────

@@ -1,3 +1,4 @@
+import { documentsOf, missingDocuments, verificationDocumentsSelect } from './verification-documents.service.js';
 import type { z } from 'zod';
 import { AppError } from '../../common/errors/app-error.js';
 import { paginated, toSkipTake } from '../../common/validation/common.schema.js';
@@ -108,7 +109,7 @@ export async function getMyDoctorProfile(userId: string) {
     prisma.doctorVerification.findFirst({
       where: { doctorId: profile.id },
       orderBy: { createdAt: 'desc' },
-      select: { status: true, reviewNotes: true, reviewedAt: true, createdAt: true, documentStatus: true, documentMimeType: true, documentUploadedAt: true },
+      select: { status: true, reviewNotes: true, reviewedAt: true, createdAt: true, ...verificationDocumentsSelect },
     }),
   ]);
   return {
@@ -116,11 +117,17 @@ export async function getMyDoctorProfile(userId: string) {
     registrationNumber: profile.registrationNumber,
     verificationStatus: profile.verificationStatus,
     autoConfirmBookings: profile.autoConfirmBookings,
-    latestVerification,
+    latestVerification: latestVerification
+      ? {
+          ...latestVerification,
+          documents: documentsOf(latestVerification),
+          missingDocuments: missingDocuments(latestVerification),
+        }
+      : null,
   };
 }
 
-async function assertSpecialtiesExist(ids: string[]) {
+export async function assertSpecialtiesExist(ids: string[]) {
   const unique = [...new Set(ids)];
   const count = await prisma.specialty.count({ where: { id: { in: unique } } });
   if (count !== unique.length) {
@@ -129,7 +136,7 @@ async function assertSpecialtiesExist(ids: string[]) {
   return unique;
 }
 
-async function replaceSpecialties(tx: Tx, doctorId: string, specialtyIds: string[]) {
+export async function replaceSpecialties(tx: Tx, doctorId: string, specialtyIds: string[]) {
   await tx.doctorSpecialty.deleteMany({ where: { doctorId } });
   await tx.doctorSpecialty.createMany({ data: specialtyIds.map((specialtyId) => ({ doctorId, specialtyId })) });
 }
@@ -162,6 +169,8 @@ export async function applyForVerification(userId: string, input: ApplyInput, ip
         doctorId: profile.id,
         credentialType: input.credentialType,
         credentialRef: input.credentialRef ?? null,
+        isSpecialist: input.isSpecialist,
+        specialistDegree: input.isSpecialist ? (input.specialistDegree ?? null) : null,
       },
     });
     await recordAudit(

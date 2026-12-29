@@ -113,6 +113,8 @@ two-factor: `POST mfa/verify` (second login step); authenticated: `GET mfa/statu
 DOCTOR: `GET/PATCH me`, `POST apply`, `GET/PUT me/availability`,
 `GET/POST me/time-off`, `DELETE me/time-off/:id`, `GET me/appointments?date=&scope=&status=`,
 `POST me/credential-document`, `POST me/credential-document/complete` (certificate upload);
+`POST me/documents/:kind`, `POST me/documents/:kind/complete` (any paper: `bmdc-certificate`,
+`nid-front`, `nid-back`, `specialist-degree`);
 any signed-in user: `GET /:id/reviews`
 
 **Appointments** `/api/v1/appointments`:
@@ -158,6 +160,7 @@ DOCTOR (around an appointment): `GET patients/:patientId`, `POST patients/:patie
 **Admin** `/api/v1/admin` (ADMIN): `GET overview`, `GET users`, `GET users/:id`,
 `PATCH users/:id/status`, `PUT users/:id/roles`, `GET doctors/pending`, `POST doctors/:id/verify`, `GET audit-logs`;
 `POST doctors/:id/credential-check`, `GET doctors/:id/credential-document`;
+`POST doctors` (add a doctor in person), `POST doctors/:id/documents/:kind` (+ `/complete`), `GET doctors/:id/documents/:kind`;
 `GET reviews?status=&minRisk=&doctorId=`, `POST reviews/:id/moderate`;
 `GET appointments`, `GET appointments/:id`; `GET reports/summary?from=&to=`,
 `GET reports/timeseries?metric=&from=&to=&format=json|csv`;
@@ -169,6 +172,25 @@ knowledge base: `GET/POST ai/sources`, `GET/PATCH ai/sources/:id`, `POST ai/sour
 `POST ai/sources/:id/retire`, `POST ai/search-preview`
 
 **Health**: `GET /health`, `GET /health/ready`
+
+## Doctor onboarding
+
+Two ways in, one review:
+
+- **The doctor applies in the app**: registers as a doctor, `POST /doctors/apply`
+  (with `isSpecialist` and `specialistDegree` if they claim one), then uploads the papers.
+- **An admin adds them in person**: `POST /admin/doctors` with the doctor's phone and a
+  temporary password. The account is active but `mustChangePassword` is set: until the
+  doctor changes it (`POST /auth/change-password`), every endpoint except `/auth/me`,
+  `/auth/change-password` and logout answers `403 PASSWORD_CHANGE_REQUIRED`. The admin
+  uploads the papers they were shown through `/admin/doctors/:id/documents/:kind`.
+
+Either way the application is `PENDING` and `POST /admin/doctors/:id/verify` will not approve
+it (`409 DOCUMENTS_MISSING`) until these papers are uploaded and passed the file check:
+the BMDC registration certificate, the national ID card front and back, and, for a
+specialist, the specialist degree certificate. `GET /doctors/me` and `GET /admin/doctors/pending`
+list each paper with `documents` and `missingDocuments`. The papers are private storage keys;
+admins open them through short-lived URLs, and each opening is audited.
 
 ## Appointment scheduling
 

@@ -37,7 +37,7 @@ function ctx(req: Request, deviceInfo?: string) {
   return { ip: req.ip, deviceInfo: deviceInfo ?? req.get('user-agent')?.slice(0, 255) };
 }
 
-function sendTokens(res: Response, tokens: { refreshToken: string }, status = 200) {
+function sendTokens<T extends { refreshToken: string }>(res: Response, tokens: T, status = 200) {
   res.cookie(REFRESH_COOKIE, tokens.refreshToken, refreshCookieOptions);
   res.status(status).json({ success: true, data: tokens });
 }
@@ -73,7 +73,8 @@ export async function login(req: Request, res: Response) {
     res.json({ success: true, data: { mfaRequired: true, mfaToken: result.mfaToken, expiresIn: result.expiresIn } });
     return;
   }
-  sendTokens(res, result.tokens);
+  // mustChangePassword: an admin made this account; the app asks for a new password first
+  sendTokens(res, { ...result.tokens, mustChangePassword: result.mustChangePassword });
 }
 
 export async function refresh(req: Request, res: Response) {

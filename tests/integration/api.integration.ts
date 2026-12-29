@@ -297,8 +297,95 @@ const pendingItems = r.body?.data?.items ?? r.body?.data ?? [];
 check('GET /admin/doctors/pending lists the doctor', ok(r) && JSON.stringify(pendingItems).includes(doctorId), r.body);
 r = await call('POST', `/admin/doctors/${doctorId}/verify`, { token: A, body: { decision: 'REJECT' } });
 check('rejecting without notes → 400', r.status === 400, r.body);
+// NID papers: approval waits for them
+r = await call('POST', `/admin/doctors/${doctorId}/verify`, { token: A, body: { decision: 'APPROVE', notes: 'Checked registration' } });
+check('approve without the NID → 409 DOCUMENTS_MISSING', r.status === 409 && r.body.error.code === 'DOCUMENTS_MISSING' && JSON.stringify(r.body).includes('NID_FRONT'), r.body);
+/** upload a paper through /documents/:kind (doctor's own path, or an admin's for a doctor) */
+async function uploadPaper(base: string, token: string, kind: string) {
+  const start = await call('POST', `${base}/documents/${kind}`, { token, body: { mimeType: 'application/pdf', sizeBytes: credPdf.length } });
+  if (start.status !== 201) return start;
+  const form = new FormData();
+  for (const [k, v] of Object.entries(start.body?.data?.upload?.fields ?? {})) form.append(k, String(v));
+  form.append('file', new Blob([new Uint8Array(credPdf)]), `${kind}.pdf`);
+  await fetch(start.body.data.upload.url, { method: 'POST', body: form });
+  return call('POST', `${base}/documents/${kind}/complete`, { token });
+}
+r = await uploadPaper('/doctors/me', D.token, 'nid-front');
+check('doctor uploads NID front', ok(r) && r.body.data.status === 'AVAILABLE', r.body);
+r = await uploadPaper('/doctors/me', D.token, 'nid-back');
+check('doctor uploads NID back', ok(r) && r.body.data.status === 'AVAILABLE', r.body);
+r = await call('POST', '/doctors/me/documents/specialist-degree', { token: D.token, body: { mimeType: 'application/pdf', sizeBytes: credPdf.length } });
+check('degree upload when not a specialist → 409', r.status === 409 && r.body.error.code === 'NOT_A_SPECIALIST', r.body);
+r = await call('POST', '/doctors/me/documents/passport', { token: D.token, body: { mimeType: 'application/pdf', sizeBytes: credPdf.length } });
+check('unknown paper → 404', r.status === 404, r.body);
+r = await call('GET', '/doctors/me', { token: D.token });
+check('doctor sees every paper uploaded, none missing', ok(r) && r.body.data.latestVerification.missingDocuments.length === 0 && r.body.data.latestVerification.documents.length === 3, r.body);
+r = await call('GET', `/admin/doctors/${doctorId}/documents/nid-front`, { token: A });
+check('admin opens the NID front', ok(r) && r.body.data.url, r.body);
 r = await call('POST', `/admin/doctors/${doctorId}/verify`, { token: A, body: { decision: 'APPROVE', notes: 'Checked registration' } });
 check('POST /admin/doctors/:id/verify (approve)', ok(r), r.body);
+
+// ═════════════════════════ 4b. Admin adds a doctor in person ═════════════════════════
+{
+  const phone2 = `+8801${String(Date.now()).slice(-9)}`;
+  const tempPassword = 'Temp-pass-2026';
+  r = await call('POST', '/admin/doctors', {
+    token: A,
+    body: {
+      fullName: 'Dr. Walk In',
+      phone: phone2,
+      temporaryPassword: tempPassword,
+      registrationNumber: `BMDC-W-${stamp}`,
+      isSpecialist: true,
+      specialistDegree: 'FCPS (Medicine)',
+      specialtyIds: [specialtyId],
+      experienceYears: 12,
+      consultationFee: 1000,
+      languages: ['BN'],
+    },
+  });
+  check('POST /admin/doctors', ok(r, 201) && r.body.data.mustChangePassword === true, r.body);
+  const walkInId = r.body?.data?.doctorId;
+  r = await call('POST', '/admin/doctors', { token: D.token, body: {} });
+  check('a doctor cannot add doctors → 403', r.status === 403, r.body);
+  r = await call('POST', '/admin/doctors', {
+    token: A,
+    body: { fullName: 'Dr. Twin', phone: phone2, temporaryPassword: tempPassword, registrationNumber: `BMDC-X-${stamp}`, specialtyIds: [specialtyId], experienceYears: 1, consultationFee: 500, languages: ['BN'] },
+  });
+  check('same phone again → 409 ACCOUNT_EXISTS', r.status === 409 && r.body.error.code === 'ACCOUNT_EXISTS', r.body);
+  r = await call('POST', '/admin/doctors', {
+    token: A,
+    body: { fullName: 'Dr. No Degree', phone: `+8801${String(Date.now() + 7).slice(-9)}`, temporaryPassword: tempPassword, registrationNumber: `BMDC-Y-${stamp}`, isSpecialist: true, specialtyIds: [specialtyId], experienceYears: 1, consultationFee: 500, languages: ['BN'] },
+  });
+  check('specialist without a degree name → 400', r.status === 400, r.body);
+
+  // first login: a new password before anything else
+  r = await call('POST', '/auth/login', { body: { identifier: phone2, password: tempPassword } });
+  check('walk-in doctor logs in, told to change password', ok(r) && r.body.data.mustChangePassword === true, r.body);
+  const W = r.body?.data?.accessToken;
+  r = await call('GET', '/doctors/me', { token: W });
+  check('anything else first → 403 PASSWORD_CHANGE_REQUIRED', r.status === 403 && r.body.error.code === 'PASSWORD_CHANGE_REQUIRED', r.body);
+  r = await call('GET', '/auth/me', { token: W });
+  check('GET /auth/me still works and says so', ok(r) && r.body.data.mustChangePassword === true, r.body);
+  r = await call('POST', '/auth/change-password', { token: W, body: { currentPassword: tempPassword, newPassword: 'Own-pass-2026' } });
+  check('doctor picks their own password', ok(r), r.body);
+  r = await call('GET', '/doctors/me', { token: W });
+  check('then the app opens: application pending', ok(r) && r.body.data.verificationStatus === 'PENDING' && r.body.data.latestVerification.missingDocuments.length === 4, r.body);
+
+  // the admin uploads the papers they were shown, then approves
+  r = await call('POST', `/admin/doctors/${walkInId}/verify`, { token: A, body: { decision: 'APPROVE' } });
+  check('approve without papers → 409', r.status === 409 && r.body.error.code === 'DOCUMENTS_MISSING', r.body);
+  for (const kind of ['bmdc-certificate', 'nid-front', 'nid-back']) {
+    r = await uploadPaper(`/admin/doctors/${walkInId}`, A, kind);
+    check(`admin uploads ${kind}`, ok(r) && r.body.data.status === 'AVAILABLE', r.body);
+  }
+  r = await call('POST', `/admin/doctors/${walkInId}/verify`, { token: A, body: { decision: 'APPROVE' } });
+  check('specialist still needs the degree → 409', r.status === 409 && JSON.stringify(r.body).includes('SPECIALIST_DEGREE'), r.body);
+  r = await uploadPaper(`/admin/doctors/${walkInId}`, A, 'specialist-degree');
+  check('admin uploads the specialist degree', ok(r) && r.body.data.status === 'AVAILABLE', r.body);
+  r = await call('POST', `/admin/doctors/${walkInId}/verify`, { token: A, body: { decision: 'APPROVE' } });
+  check('walk-in doctor approved', ok(r) && r.body.data.verificationStatus === 'APPROVED', r.body);
+}
 r = await call('PATCH', '/doctors/me', { token: D.token, body: { autoConfirmBookings: false, consultationFee: 900 } });
 check('PATCH /doctors/me', ok(r), r.body);
 const allDay = [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({ weekday, startTime: '00:00', endTime: '23:45', slotMinutes: 15 }));
