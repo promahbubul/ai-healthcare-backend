@@ -12,6 +12,16 @@ import {
   updateRecordSchema,
 } from './medical-record.schema.js';
 import * as service from './medical-record.service.js';
+import { explainReport, getExplanation } from '../ai-tools/report-explain.service.js';
+
+const explainSchema = z
+  .object({
+    /** Defaults to the patient's preferred language. */
+    language: z.enum(['EN', 'BN']).optional(),
+    /** Read the file again even if an explanation is kept. */
+    refresh: z.boolean().optional(),
+  })
+  .strict();
 
 export const medicalRecordRouter = Router();
 
@@ -83,6 +93,18 @@ medicalRecordRouter.delete('/:id/share/:shareId', authorize('PATIENT'), async (r
   const { id, shareId } = parse(z.object({ id: z.uuid(), shareId: z.uuid() }), req.params);
   await service.revokeShare(requireAuth(req), id, shareId, req.ip);
   res.status(204).end();
+});
+
+// A lab report explained in plain words by AI (patient's own records; needs AI consent).
+medicalRecordRouter.get('/:id/explanation', authorize('PATIENT'), async (req: Request, res: Response) => {
+  const { id } = parse(uuidParam, req.params);
+  res.json({ success: true, data: await getExplanation(requireAuth(req), id) });
+});
+
+medicalRecordRouter.post('/:id/explain', authorize('PATIENT'), async (req: Request, res: Response) => {
+  const { id } = parse(uuidParam, req.params);
+  const body = parse(explainSchema, req.body ?? {});
+  res.json({ success: true, data: await explainReport(requireAuth(req), id, body, req.ip) });
 });
 
 medicalRecordRouter.get('/:id/access-log', authorize('PATIENT'), async (req: Request, res: Response) => {

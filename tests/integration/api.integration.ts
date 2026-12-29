@@ -906,6 +906,22 @@ r = await call('GET', `/medical-records/${rec.recordId}/shares`, { token: P.toke
 check('GET /medical-records/:id/shares', ok(r) && JSON.stringify(r.body).includes(shareId), r.body);
 r = await call('GET', `/medical-records/${rec.recordId}/access-log`, { token: P.token });
 check('GET /medical-records/:id/access-log shows the doctor viewing it', ok(r) && JSON.stringify(r.body).length > 50, r.body);
+r = await call('GET', `/medical-records/${rec.recordId}/explanation`, { token: P.token });
+check('report never explained → 404', r.status === 404, r.body);
+r = await call('POST', `/medical-records/${rec.recordId}/explain`, { token: P.token, body: { language: 'EN' } });
+check(
+  'POST /medical-records/:id/explain (fake AI reads the file)',
+  ok(r) && r.body.data.isLabReport === true && r.body.data.tests.length > 0 && r.body.data.cached === false && !!r.body.data.disclaimer,
+  r.body,
+);
+r = await call('POST', `/medical-records/${rec.recordId}/explain`, { token: P.token, body: { language: 'EN' } });
+check('explaining again uses the kept result (no AI call)', ok(r) && r.body.data.cached === true, r.body);
+r = await call('GET', `/medical-records/${rec.recordId}/explanation`, { token: P.token });
+check('GET /medical-records/:id/explanation', ok(r) && r.body.data.language === 'EN' && r.body.data.tests.length > 0, r.body);
+r = await call('POST', `/medical-records/${rec.recordId}/explain`, { token: D.token, body: {} });
+check('a doctor the report is shared with cannot ask for an AI explanation (403)', r.status === 403, r.body);
+r = await call('GET', `/medical-records/${rec.recordId}/explanation`, { token: S.token });
+check("another patient cannot read the explanation (404)", r.status === 404, r.body);
 r = await call('DELETE', `/medical-records/${rec.recordId}/share/${shareId}`, { token: P.token });
 check('DELETE /medical-records/:id/share/:shareId', ok(r, 204), r.body);
 r = await call('GET', `/medical-records/${rec.recordId}`, { token: D.token });
