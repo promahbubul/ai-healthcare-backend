@@ -25,8 +25,18 @@ export const bookAppointmentSchema = z
      */
     clinicId: z.uuid().optional(),
     reason: z.string().trim().max(1000).optional(),
+    /** ONLINE only, and required there: the Google account invited to the Meet. */
+    videoEmail: z.string().trim().toLowerCase().max(254).pipe(z.email()).optional(),
   })
   .strict()
+  .refine((d) => d.type === 'IN_PERSON' || !!d.videoEmail, {
+    message: 'Give the Google account email you will join the video call with',
+    path: ['videoEmail'],
+  })
+  .refine((d) => d.type === 'ONLINE' || !d.videoEmail, {
+    message: 'An email for the video call is only for online visits',
+    path: ['videoEmail'],
+  })
   .refine((d) => d.slotId || (d.doctorId && d.startsAt), {
     message: 'Provide slotId, or doctorId and startsAt',
     path: ['slotId'],

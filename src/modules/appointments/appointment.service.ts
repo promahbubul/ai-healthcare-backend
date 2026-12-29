@@ -13,6 +13,7 @@ import { getPatientIdForUser } from '../patients/patient.service.js';
 import { getAvailabilityRules, getBookableDoctor, requireFreeSlot } from '../scheduling/availability.service.js';
 import { ACTIVE_APPOINTMENT_STATUSES } from '../scheduling/scheduling.policy.js';
 import { claimSlot, releasePatientHolds, releaseSlot } from '../scheduling/slot.service.js';
+import * as video from '../video/video.service.js';
 import { allowedActions, checkAction, type Actor, type AppointmentAction } from './appointment.rules.js';
 import type { BookAppointmentInput } from './appointment.schema.js';
 
@@ -31,6 +32,7 @@ const appointmentInclude = {
     select: { id: true, userId: true, dateOfBirth: true, sex: true, user: { select: { fullName: true } } },
   },
   clinic: { select: { id: true, name: true, address: true, city: true, phone: true } },
+  videoMeeting: { select: { joinUrl: true } },
   consultation: {
     select: {
       id: true,
@@ -87,6 +89,8 @@ function toView(row: AppointmentRow, actor: Actor) {
       sex: row.patient.sex,
     },
     clinic: row.clinic,
+    /** online visits: whether the doctor has opened the call (details at /appointments/:id/video) */
+    video: row.type === 'ONLINE' ? { ready: !!row.videoMeeting?.joinUrl } : null,
     consultation: row.consultation
       ? {
           id: row.consultation.id,
@@ -282,6 +286,9 @@ export async function book(userId: string, input: BookAppointmentInput, ip?: str
         confirmedAt: status === 'CONFIRMED' ? now : null,
       },
     });
+    if (input.type === 'ONLINE') {
+      await tx.videoMeeting.create({ data: { appointmentId: created.id, patientEmail: input.videoEmail! } });
+    }
     await recordAudit(
       { actorId: userId, action: 'APPOINTMENT_BOOKED', resourceType: 'appointment', resourceId: created.id, ip, metadata: { status } },
       tx,
@@ -340,6 +347,7 @@ export async function reschedule(auth: AuthContext, id: string, newStartsAt: Dat
     );
     await notify(tx, row.doctor.userId, 'APPOINTMENT_RESCHEDULED', ...N.rescheduled, { appointmentId: row.id });
   });
+  await video.onRescheduled(row.id);
 
   return detail(row.id, actor);
 }
@@ -380,6 +388,7 @@ export async function cancel(auth: AuthContext, id: string, reason: string | und
     if (actor !== 'PATIENT') await notify(tx, row.patient.userId, 'APPOINTMENT_CANCELLED', ...N.cancelled, data);
     if (actor !== 'DOCTOR') await notify(tx, row.doctor.userId, 'APPOINTMENT_CANCELLED', ...N.cancelled, data);
   });
+  await video.onCancelled(row.id);
 
   return detail(row.id, actor);
 }

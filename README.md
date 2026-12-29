@@ -181,6 +181,31 @@ knowledge base: `GET/POST ai/sources`, `GET/PATCH ai/sources/:id`, `POST ai/sour
 - Times are stored in UTC; each appointment keeps the doctor's time zone for display.
 - `autoConfirmBookings: false` on a doctor makes bookings start as `REQUESTED`.
 
+## Video visits (Google Meet)
+
+Online appointments happen on Google Meet. Only the doctor and the patient are invited.
+
+- **Booking** an `ONLINE` appointment requires `videoEmail`. This is the Google account the patient will join with. The patient can change it until the visit is over (`PUT /appointments/:id/video/email`).
+- **The doctor opens the call** with `POST /appointments/:id/video/join`. This works from 15 minutes before the visit, once the appointment is confirmed.
+  - The doctor can send `{ "email" }`. Otherwise their account email is used.
+  - The first call creates a Calendar event with a Meet on the clinic's Workspace account (`GOOGLE_MEET_ORGANIZER`).
+  - The doctor and the patient are the only guests. Guests cannot see each other's email or invite anyone.
+  - The Meet is set to **RESTRICTED**: only invitees join without knocking. Nobody in the call is the host, so a knock is never answered.
+  - The patient gets a notification.
+- **The patient joins** with the same endpoint once the call is open. Before then it returns 409 `CALL_NOT_OPEN`.
+- `GET /appointments/:id/video` shows the state (`ready`, `opensAt`, `blockedBy`, own email). Appointment views have `video: { ready }` for online visits.
+- **Cancelling** deletes the meeting. **Rescheduling** moves it. A Google failure is logged and does not undo the appointment change.
+- The event has no names or health details, because invites land in personal inboxes.
+
+**One-time Google setup** (needs Google Workspace):
+1. In Google Cloud, enable the **Google Calendar API** and the **Google Meet REST API**. Create a service account and download a JSON key.
+2. In the Workspace Admin console, open Security → API controls → Domain-wide delegation. Add the service account's client ID with these scopes: `https://www.googleapis.com/auth/calendar.events` and `https://www.googleapis.com/auth/meetings.space.settings`.
+3. Create a Workspace user that owns the meetings, e.g. `visits@your-domain`. Set `GOOGLE_MEET_ORGANIZER` to it.
+4. Set `VIDEO_PROVIDER=google_meet`, `GOOGLE_SERVICE_ACCOUNT_EMAIL` and `GOOGLE_SERVICE_ACCOUNT_KEY` (the key's `private_key`, with `\n` escapes allowed).
+5. Optional: in the Admin console, set Meet's default access to restricted as well. Then a Meet stays invitee-only even if the API call that restricts it fails. That failure is logged, and `restricted=false` is stored.
+
+`VIDEO_PROVIDER=fake` (the default) makes made-up links for development and tests. Production refuses it.
+
 ## Medical records
 
 Upload flow (plan section 10):

@@ -95,11 +95,11 @@ describe('booking a clinic', () => {
   it('accepts a clinic for an in-person visit, and none at all', () => {
     expect(bookAppointmentSchema.safeParse({ ...base, type: 'IN_PERSON', clinicId }).success).toBe(true);
     expect(bookAppointmentSchema.safeParse({ ...base, type: 'IN_PERSON' }).success).toBe(true);
-    expect(bookAppointmentSchema.safeParse({ ...base, type: 'ONLINE' }).success).toBe(true);
+    expect(bookAppointmentSchema.safeParse({ ...base, type: 'ONLINE', videoEmail: 'patient@gmail.com' }).success).toBe(true);
   });
 
   it('refuses a clinic for an online visit, and a malformed id', () => {
-    const online = bookAppointmentSchema.safeParse({ ...base, type: 'ONLINE', clinicId });
+    const online = bookAppointmentSchema.safeParse({ ...base, type: 'ONLINE', videoEmail: 'patient@gmail.com', clinicId });
     expect(online.success).toBe(false);
     expect(online.error?.issues[0]?.path).toEqual(['clinicId']);
     expect(bookAppointmentSchema.safeParse({ ...base, type: 'IN_PERSON', clinicId: 'clinic-1' }).success).toBe(false);

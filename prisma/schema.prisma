@@ -627,12 +627,37 @@ model Appointment {
   consultation   Consultation?
   payments       Payment[]
   supportTickets SupportTicket[]
+  videoMeeting   VideoMeeting?
 
   @@index([patientId, startsAt])
   @@index([doctorId, startsAt])
   @@index([patientId, status])
   @@index([doctorId, status])
   @@map("appointments")
+}
+
+/// Google Meet for an ONLINE appointment. Created when the doctor first joins;
+/// only the two invited emails can enter without knocking.
+model VideoMeeting {
+  id               String    @id @default(uuid()) @db.Char(36)
+  appointmentId    String    @unique @db.Char(36)
+  /// Google account the patient gave at booking; the only patient email invited.
+  patientEmail     String    @db.VarChar(254)
+  doctorEmail      String?   @db.VarChar(254)
+  /// google_meet or fake
+  provider         String?   @db.VarChar(20)
+  /// Calendar event that carries the Meet (organizer: the clinic's Workspace account).
+  externalEventId  String?   @db.VarChar(255)
+  joinUrl          String?   @db.VarChar(255)
+  /// false when the Meet could not be set to "invited only" (see logs).
+  restricted       Boolean   @default(false)
+  createdAt        DateTime  @default(now())
+  meetingCreatedAt DateTime?
+  updatedAt        DateTime  @updatedAt
+
+  appointment Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+
+  @@map("video_meetings")
 }
 
 model Consultation {

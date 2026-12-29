@@ -17,6 +17,7 @@ import { healthMetricRouter } from './modules/health-metrics/health-metric.route
 import { medicationReminderRouter } from './modules/medication-reminders/medication-reminder.routes.js';
 import { clinicRouter } from './modules/clinics/clinic.routes.js';
 import { appointmentRouter } from './modules/appointments/appointment.routes.js';
+import { videoRouter } from './modules/video/video.routes.js';
 import { medicalRecordRouter } from './modules/medical-records/medical-record.routes.js';
 import { notificationRouter } from './modules/notifications/notification.routes.js';
 import { prescriptionRouter } from './modules/prescriptions/prescription.routes.js';
@@ -77,6 +78,7 @@ export function createApp() {
   v1.use('/doctors', doctorRouter);
   v1.use('/specialties', specialtyRouter);
   v1.use('/clinics', clinicRouter);
+  v1.use('/appointments', videoRouter);
   v1.use('/appointments', appointmentRouter);
   v1.use('/notifications', notificationRouter);
   v1.use('/medical-records', medicalRecordRouter);

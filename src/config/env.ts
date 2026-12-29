@@ -69,6 +69,16 @@ const envSchema = z.object({
   MAX_UPLOAD_MB: z.coerce.number().positive().max(50).default(10),
   DOWNLOAD_URL_TTL_SECONDS: z.coerce.number().int().min(30).max(3600).default(300),
 
+  // ── Video visits (Google Meet) ──
+  /** google_meet: real meetings through the clinic's Google Workspace; fake: made-up links (dev/tests). */
+  VIDEO_PROVIDER: z.enum(['fake', 'google_meet']).default('fake'),
+  /** Service account with domain-wide delegation for the Calendar and Meet scopes. */
+  GOOGLE_SERVICE_ACCOUNT_EMAIL: z.preprocess((v) => (v === '' ? undefined : v), z.email().optional()),
+  /** Its private key (PEM). "\n" escapes are accepted, as in a one-line .env value. */
+  GOOGLE_SERVICE_ACCOUNT_KEY: z.preprocess((v) => (v === '' ? undefined : v), z.string().optional()),
+  /** Workspace user the meetings are created as (their calendar holds the events). */
+  GOOGLE_MEET_ORGANIZER: z.preprocess((v) => (v === '' ? undefined : v), z.email().optional()),
+
   /** "none" means content checks only. Plug in an antivirus before launch. */
   MALWARE_SCANNER: z.enum(['none']).default('none'),
   ALLOW_UNSCANNED_UPLOADS: z
@@ -104,7 +114,15 @@ const envSchema = z.object({
       if (!e[key]) ctx.addIssue({ code: 'custom', path: [key], message: `${key} is required when STORAGE_DRIVER=cloudinary` });
     }
   }
+  if (e.VIDEO_PROVIDER === 'google_meet') {
+    for (const key of ['GOOGLE_SERVICE_ACCOUNT_EMAIL', 'GOOGLE_SERVICE_ACCOUNT_KEY', 'GOOGLE_MEET_ORGANIZER'] as const) {
+      if (!e[key]) ctx.addIssue({ code: 'custom', path: [key], message: `${key} is required when VIDEO_PROVIDER=google_meet` });
+    }
+  }
   if (e.NODE_ENV === 'production') {
+    if (e.VIDEO_PROVIDER === 'fake') {
+      ctx.addIssue({ code: 'custom', path: ['VIDEO_PROVIDER'], message: 'Set VIDEO_PROVIDER=google_meet in production (fake links do not work)' });
+    }
     if (e.STORAGE_DRIVER === 'local') {
       ctx.addIssue({ code: 'custom', path: ['STORAGE_DRIVER'], message: 'Local storage is for development only' });
     }

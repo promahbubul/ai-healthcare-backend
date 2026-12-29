@@ -326,7 +326,7 @@ const nextSlot = () => slots[(si += 2)]!; // skip one between bookings
 r = await call('POST', '/appointments/holds', { token: P.token, body: { doctorId, startsAt: nextSlot() } });
 const holdId = r.body?.data?.slotId ?? r.body?.data?.id;
 check('POST /appointments/holds', ok(r, 201) && holdId, r.body);
-r = await call('POST', '/appointments', { token: P.token, body: { slotId: holdId, type: 'ONLINE', reason: 'Cough for two weeks' } });
+r = await call('POST', '/appointments', { token: P.token, body: { slotId: holdId, type: 'ONLINE', videoEmail: 'patient.video@example.com', reason: 'Cough for two weeks' } });
 const a1 = r.body?.data?.id;
 check('POST /appointments (from a hold) → REQUESTED (doctor confirms manually)', ok(r, 201) && r.body.data.status === 'REQUESTED', r.body);
 r = await call('POST', `/appointments/${a1}/confirm`, { token: D.token });
@@ -342,6 +342,20 @@ check('start long before the time → refused', r.status === 409 || r.status ===
 const soon = new Date(Date.now() + 10 * 60_000);
 const row1 = await prisma.appointment.findUniqueOrThrow({ where: { id: a1 }, select: { startsAt: true, endsAt: true } });
 await prisma.appointment.update({ where: { id: a1 }, data: { startsAt: soon, endsAt: new Date(soon.getTime() + (row1.endsAt.getTime() - row1.startsAt.getTime())) } });
+// Video call (fake provider): only the doctor opens it; the patient joins after.
+r = await call('GET', `/appointments/${a1}/video`, { token: P.token });
+check('GET /appointments/:id/video (patient) → own email, not ready', ok(r) && r.body.data.email === 'patient.video@example.com' && r.body.data.ready === false, r.body);
+r = await call('POST', `/appointments/${a1}/video/join`, { token: P.token });
+check('patient join before the doctor opens the call → CALL_NOT_OPEN', r.status === 409 && r.body?.error?.code === 'CALL_NOT_OPEN', r.body);
+r = await call('POST', `/appointments/${a1}/video/join`, { token: D.token, body: { email: 'doctor.video@example.com' } });
+const meetUrl = r.body?.data?.joinUrl;
+check('POST /appointments/:id/video/join (doctor) → Meet link', ok(r) && /^https:\/\/meet\.google\.com\//.test(meetUrl), r.body);
+r = await call('POST', `/appointments/${a1}/video/join`, { token: P.token });
+check('patient joins the same meeting', ok(r) && r.body.data.joinUrl === meetUrl, r.body);
+r = await call('PUT', `/appointments/${a1}/video/email`, { token: P.token, body: { email: 'doctor.video@example.com' } });
+check('patient cannot use the doctor’s email', r.status === 400, r.body);
+r = await call('PUT', `/appointments/${a1}/video/email`, { token: P.token, body: { email: 'Other.Patient@Example.com' } });
+check('PUT /appointments/:id/video/email (patient) → saved lower-case', ok(r) && r.body.data.email === 'other.patient@example.com', r.body);
 r = await call('POST', `/appointments/${a1}/notes`, { token: D.token, body: { note: 'too early' } });
 check('note before the consultation starts → 409', r.status === 409, r.body);
 r = await call('POST', `/appointments/${a1}/check-in`, { token: P.token });
@@ -422,15 +436,15 @@ r = await call('POST', '/appointments/holds', { token: P.token, body: { doctorId
 const hold2 = r.body?.data?.slotId ?? r.body?.data?.id;
 r = await call('DELETE', `/appointments/holds/${hold2}`, { token: P.token });
 check('DELETE /appointments/holds/:id', ok(r, 204), r.body);
-r = await call('POST', '/appointments', { token: P.token, body: { slotId: hold2, type: 'ONLINE' } });
+r = await call('POST', '/appointments', { token: P.token, body: { slotId: hold2, type: 'ONLINE', videoEmail: 'patient.video@example.com' } });
 check('booking a released hold → 409', r.status === 409, r.body);
 
 // A4: patient cancels; A5: doctor cancels (reason required)
-r = await call('POST', '/appointments', { token: P.token, body: { doctorId, startsAt: nextSlot(), type: 'ONLINE' } });
+r = await call('POST', '/appointments', { token: P.token, body: { doctorId, startsAt: nextSlot(), type: 'ONLINE', videoEmail: 'patient.video@example.com' } });
 const a4 = r.body?.data?.id;
 r = await call('POST', `/appointments/${a4}/cancel`, { token: P.token, body: { reason: 'Feeling better' } });
 check('POST /appointments/:id/cancel (patient)', ok(r) && r.body.data.status === 'CANCELLED', r.body);
-r = await call('POST', '/appointments', { token: P.token, body: { doctorId, startsAt: nextSlot(), type: 'ONLINE' } });
+r = await call('POST', '/appointments', { token: P.token, body: { doctorId, startsAt: nextSlot(), type: 'ONLINE', videoEmail: 'patient.video@example.com' } });
 const a5 = r.body?.data?.id;
 r = await call('POST', `/appointments/${a5}/cancel`, { token: D.token, body: {} });
 check('doctor cancel without a reason → 400', r.status === 400, r.body);
@@ -450,9 +464,9 @@ check('POST /appointments/:id/cancel (doctor)', ok(r) && r.body.data.status === 
   r = await book({ type: 'IN_PERSON' });
   const ac1 = r.body?.data?.id;
   check('in-person, doctor at one clinic, no clinicId → that clinic is saved', ok(r, 201) && r.body.data.clinic?.id === c1, r.body);
-  r = await book({ type: 'ONLINE' });
+  r = await book({ type: 'ONLINE', videoEmail: 'patient.video@example.com' });
   check('online visit has no clinic', ok(r, 201) && r.body.data.clinic === null, r.body);
-  r = await book({ type: 'ONLINE', clinicId: c1 });
+  r = await book({ type: 'ONLINE', videoEmail: 'patient.video@example.com', clinicId: c1 });
   check('online visit with a clinicId → 400', r.status === 400, r.body);
   await call('PUT', `/admin/clinics/${c2}/doctors/${doctorId}`, { token: A, body: {} });
   r = await book({ type: 'IN_PERSON' });
