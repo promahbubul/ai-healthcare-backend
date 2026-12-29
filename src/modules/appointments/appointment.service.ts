@@ -347,7 +347,7 @@ export async function reschedule(auth: AuthContext, id: string, newStartsAt: Dat
     );
     await notify(tx, row.doctor.userId, 'APPOINTMENT_RESCHEDULED', ...N.rescheduled, { appointmentId: row.id });
   });
-  await video.onRescheduled(row.id);
+  await video.clearLink(row.id);
 
   return detail(row.id, actor);
 }
@@ -388,7 +388,7 @@ export async function cancel(auth: AuthContext, id: string, reason: string | und
     if (actor !== 'PATIENT') await notify(tx, row.patient.userId, 'APPOINTMENT_CANCELLED', ...N.cancelled, data);
     if (actor !== 'DOCTOR') await notify(tx, row.doctor.userId, 'APPOINTMENT_CANCELLED', ...N.cancelled, data);
   });
-  await video.onCancelled(row.id);
+  await video.clearLink(row.id);
 
   return detail(row.id, actor);
 }

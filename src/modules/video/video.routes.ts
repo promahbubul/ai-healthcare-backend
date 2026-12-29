@@ -9,8 +9,9 @@ import * as service from './video.service.js';
 /** A Google account email. */
 export const videoEmail = z.string().trim().toLowerCase().max(254).pipe(z.email());
 
-const doctorJoinSchema = z.object({ email: videoEmail.optional() }).strict();
 const patientEmailSchema = z.object({ email: videoEmail }).strict();
+/** Checked further by parseMeetLink. */
+const linkSchema = z.object({ joinUrl: z.string().trim().min(12).max(300) }).strict();
 
 /** Mounted at /appointments: /appointments/:id/video… */
 export const videoRouter = Router();
@@ -30,11 +31,15 @@ videoRouter.get('/:id/video', async (req: Request, res: Response) => {
   res.json({ success: true, data: await service.getVideo(requireAuth(req), id) });
 });
 
+videoRouter.put('/:id/video/link', authorize('DOCTOR'), async (req: Request, res: Response) => {
+  const { id } = parse(uuidParam, req.params);
+  const body = parse(linkSchema, req.body);
+  res.json({ success: true, data: await service.setLink(requireAuth(req), id, body.joinUrl, req.ip) });
+});
+
 videoRouter.post('/:id/video/join', authorize('PATIENT', 'DOCTOR'), async (req: Request, res: Response) => {
   const { id } = parse(uuidParam, req.params);
-  const { email } = parse(doctorJoinSchema, req.body ?? {});
-  const data = await service.join(requireAuth(req), id, email, req.ip);
-  res.json({ success: true, data });
+  res.json({ success: true, data: await service.join(requireAuth(req), id, req.ip) });
 });
 
 videoRouter.put('/:id/video/email', authorize('PATIENT'), async (req: Request, res: Response) => {

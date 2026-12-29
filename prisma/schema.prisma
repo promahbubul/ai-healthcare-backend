@@ -636,24 +636,18 @@ model Appointment {
   @@map("appointments")
 }
 
-/// Google Meet for an ONLINE appointment. Created when the doctor first joins;
-/// only the two invited emails can enter without knocking.
+/// Google Meet for an ONLINE appointment. The doctor makes the meeting in their
+/// own Google account and gives the link; they host it and let the patient in.
 model VideoMeeting {
-  id               String    @id @default(uuid()) @db.Char(36)
-  appointmentId    String    @unique @db.Char(36)
-  /// Google account the patient gave at booking; the only patient email invited.
-  patientEmail     String    @db.VarChar(254)
-  doctorEmail      String?   @db.VarChar(254)
-  /// google_meet or fake
-  provider         String?   @db.VarChar(20)
-  /// Calendar event that carries the Meet (organizer: the clinic's Google account).
-  externalEventId  String?   @db.VarChar(255)
-  joinUrl          String?   @db.VarChar(255)
-  /// Only the invited guests can get in (always true with Google Meet).
-  restricted       Boolean   @default(false)
-  createdAt        DateTime  @default(now())
-  meetingCreatedAt DateTime?
-  updatedAt        DateTime  @updatedAt
+  id            String    @id @default(uuid()) @db.Char(36)
+  appointmentId String    @unique @db.Char(36)
+  /// Google account the patient gave at booking; the doctor lets in only them.
+  patientEmail  String    @db.VarChar(254)
+  /// Meet link from the doctor (https://meet.google.com/xxx-xxxx-xxx). null until then.
+  joinUrl       String?   @db.VarChar(255)
+  linkSetAt     DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
 
   appointment Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
 

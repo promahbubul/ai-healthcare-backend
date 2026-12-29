@@ -342,18 +342,21 @@ check('start long before the time → refused', r.status === 409 || r.status ===
 const soon = new Date(Date.now() + 10 * 60_000);
 const row1 = await prisma.appointment.findUniqueOrThrow({ where: { id: a1 }, select: { startsAt: true, endsAt: true } });
 await prisma.appointment.update({ where: { id: a1 }, data: { startsAt: soon, endsAt: new Date(soon.getTime() + (row1.endsAt.getTime() - row1.startsAt.getTime())) } });
-// Video call (fake provider): only the doctor opens it; the patient joins after.
+// Video call: the doctor gives a Meet link they made; the patient joins after.
 r = await call('GET', `/appointments/${a1}/video`, { token: P.token });
 check('GET /appointments/:id/video (patient) → own email, not ready', ok(r) && r.body.data.email === 'patient.video@example.com' && r.body.data.ready === false, r.body);
 r = await call('POST', `/appointments/${a1}/video/join`, { token: P.token });
-check('patient join before the doctor opens the call → CALL_NOT_OPEN', r.status === 409 && r.body?.error?.code === 'CALL_NOT_OPEN', r.body);
-r = await call('POST', `/appointments/${a1}/video/join`, { token: D.token, body: { email: 'doctor.video@example.com' } });
-const meetUrl = r.body?.data?.joinUrl;
-check('POST /appointments/:id/video/join (doctor) → Meet link', ok(r) && /^https:\/\/meet\.google\.com\//.test(meetUrl), r.body);
+check('patient join before the doctor gives the link → CALL_NOT_OPEN', r.status === 409 && r.body?.error?.code === 'CALL_NOT_OPEN', r.body);
+r = await call('GET', `/appointments/${a1}/video`, { token: D.token });
+check('doctor sees whom to let in', ok(r) && r.body.data.patientEmail === 'patient.video@example.com' && r.body.data.joinUrl === null, r.body);
+r = await call('PUT', `/appointments/${a1}/video/link`, { token: D.token, body: { joinUrl: 'https://evil.example/abc-defg-hij' } });
+check('a non-Meet link is refused', r.status === 400, r.body);
+r = await call('PUT', `/appointments/${a1}/video/link`, { token: D.token, body: { joinUrl: 'meet.google.com/abc-defg-hij?authuser=0' } });
+check('PUT /appointments/:id/video/link (doctor) → saved, tidied', ok(r) && r.body.data.joinUrl === 'https://meet.google.com/abc-defg-hij' && r.body.data.ready === true, r.body);
+r = await call('PUT', `/appointments/${a1}/video/link`, { token: P.token, body: { joinUrl: 'https://meet.google.com/zzz-zzzz-zzz' } });
+check('patient cannot set the link', r.status === 403, r.body);
 r = await call('POST', `/appointments/${a1}/video/join`, { token: P.token });
-check('patient joins the same meeting', ok(r) && r.body.data.joinUrl === meetUrl, r.body);
-r = await call('PUT', `/appointments/${a1}/video/email`, { token: P.token, body: { email: 'doctor.video@example.com' } });
-check('patient cannot use the doctor’s email', r.status === 400, r.body);
+check('patient joins the doctor’s meeting', ok(r) && r.body.data.joinUrl === 'https://meet.google.com/abc-defg-hij', r.body);
 r = await call('PUT', `/appointments/${a1}/video/email`, { token: P.token, body: { email: 'Other.Patient@Example.com' } });
 check('PUT /appointments/:id/video/email (patient) → saved lower-case', ok(r) && r.body.data.email === 'other.patient@example.com', r.body);
 r = await call('POST', `/appointments/${a1}/notes`, { token: D.token, body: { note: 'too early' } });

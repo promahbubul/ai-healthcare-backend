@@ -13,7 +13,7 @@ type Appt = { type: AppointmentType; status: AppointmentStatus; startsAt: Date }
 /** When the call opens: as early as a consultation may start. */
 export const callOpensAt = (a: { startsAt: Date }) => new Date(a.startsAt.getTime() - SchedulingPolicy.START_EARLY_MINUTES * 60_000);
 
-/** Why the doctor cannot open the call now, or null. */
+/** Why the doctor cannot give the link / open the call now, or null. */
 export function doctorJoinDenial(a: Appt, now = new Date()): Denial | null {
   if (a.type !== 'ONLINE') return { statusCode: 409, code: 'NOT_ONLINE', message: 'This is an in-person visit' };
   if (a.status === 'REQUESTED') return { statusCode: 409, code: 'NOT_CONFIRMED', message: 'Confirm the appointment first' };
@@ -43,3 +43,24 @@ export function patientJoinDenial(a: Appt, meetingReady: boolean): Denial | null
 }
 
 export const normalizeEmail = (e: string) => e.trim().toLowerCase();
+
+const MEET_CODE = /^[a-z]{3}-[a-z]{4}-[a-z]{3}$/;
+
+/**
+ * A Google Meet link as the doctor pasted it (full link, without https, with
+ * ?authuser=…, or just the code) → https://meet.google.com/xxx-xxxx-xxx, or null.
+ * Only Meet: no other sites, so the app never sends a patient elsewhere.
+ */
+export function parseMeetLink(input: string): string | null {
+  const raw = input.trim();
+  if (MEET_CODE.test(raw.toLowerCase())) return `https://meet.google.com/${raw.toLowerCase()}`;
+  let url: URL;
+  try {
+    url = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' || url.hostname.toLowerCase() !== 'meet.google.com' || url.username || url.password || url.port) return null;
+  const code = url.pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
+  return MEET_CODE.test(code) ? `https://meet.google.com/${code}` : null;
+}

@@ -183,38 +183,25 @@ knowledge base: `GET/POST ai/sources`, `GET/PATCH ai/sources/:id`, `POST ai/sour
 
 ## Video visits (Google Meet)
 
-Online appointments happen on Google Meet, created on the clinic's Google account. **A free Gmail works.**
+Online appointments happen on Google Meet. **The doctor makes the meeting in their own Google account and hosts it.** The API needs no Google setup or keys.
 
-- **Booking** an `ONLINE` appointment requires `videoEmail`. This is the Google account the patient will join with. The patient can change it until the visit is over (`PUT /appointments/:id/video/email`).
-- **The doctor opens the call** with `POST /appointments/:id/video/join`. This works from 15 minutes before the visit, once the appointment is confirmed.
-  - The doctor can send `{ "email" }`. Otherwise their account email is used.
-  - The first call creates a Calendar event with a Meet on the clinic account.
-  - The doctor and the patient are the only guests. Guests cannot see each other's email or invite anyone.
-  - The patient gets a notification.
-- **Who can get in:**
-  - Invitees join without knocking.
-  - Anyone else must ask to join, and only the meeting's owner can let them in. The owner is the clinic account, and it is never in the call, so nobody else gets in.
-  - Someone who is not signed in to Google always has to knock.
-- **The patient joins** with the same endpoint once the call is open. Before then it returns 409 `CALL_NOT_OPEN`.
-- `GET /appointments/:id/video` shows the state (`ready`, `opensAt`, `blockedBy`, own email). Appointment views have `video: { ready }` for online visits.
-- **Cancelling** deletes the meeting. **Rescheduling** moves it. A Google failure is logged and does not undo the appointment change.
-- The event has no names or health details, because invites land in personal inboxes.
-
-**One-time setup** (free):
-1. Make a Gmail for the clinic, e.g. `yourclinic.visits@gmail.com`. Do not use a personal account: meetings and invites come from it.
-2. Set up a project in Google Cloud Console:
-   - Create a project and enable the **Google Calendar API**.
-   - Under **Google Auth Platform → Audience**, choose **External**, then **Publish app** ("In production").
-     - "Testing" stops working after 7 days.
-     - The app can stay unverified: only the clinic account signs in, and Google shows it a warning once.
-   - Under **Clients**, create an OAuth client of type **Desktop app**.
-3. Put the client ID and secret in `.env` as `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET`.
-4. Run `npm run google:connect`. Open the link, sign in with the clinic Gmail and allow calendar access. Put the printed `GOOGLE_OAUTH_REFRESH_TOKEN` in `.env`. It is a secret.
-5. Set `VIDEO_PROVIDER=google_meet` and restart.
-
-If the token stops working (the account password changed or access was removed), the log says so. Run step 4 again.
-
-`VIDEO_PROVIDER=fake` (the default) makes made-up links for development and tests. Production refuses it.
+- **Booking** an `ONLINE` appointment requires `videoEmail`. This is the Google account the patient will join with.
+  - The patient can change it until the visit is over (`PUT /appointments/:id/video/email`).
+  - The doctor sees it, to know whom to let in.
+- **The doctor gives the link** with `PUT /appointments/:id/video/link { joinUrl }`. This works from 15 minutes before the visit, once the appointment is confirmed.
+  - The doctor creates the meeting in Meet first, then gives its link.
+  - Only Meet links are accepted (`https://meet.google.com/xxx-xxxx-xxx`). A pasted `?authuser=…` or a bare code is tidied.
+  - Giving the link notifies the patient. The doctor can replace it.
+- **The patient joins** with `POST /appointments/:id/video/join` once the link is there. Before then it returns 409 `CALL_NOT_OPEN`.
+- **Who gets in:**
+  - The doctor is the host.
+  - People who are not invited have to ask to join, and only the host can let them in.
+  - The app shows the doctor the patient's email so they admit only that person. The doctor can also add it with "Add people" in Meet, which lets the patient in directly.
+- `GET /appointments/:id/video` shows the state (`ready`, `opensAt`, `blockedBy`).
+  - The patient sees their own email.
+  - The doctor sees the patient's email and the link.
+  - Appointment views have `video: { ready }` for online visits.
+- Cancelling or rescheduling clears the link, so nobody joins at the old time. The doctor gives a new one.
 
 ## Medical records
 
