@@ -55,7 +55,7 @@ export function countSessionBookings(db: Pick<Tx, 'appointment'>, doctorId: stri
 }
 
 export const sessionFull = (max: number) =>
-  new AppError(409, 'SESSION_FULL', `This session takes ${max} patients and it is full. Please choose another date or session`, { maxPatients: max });
+  new AppError(409, 'SESSION_FULL', `Bookings for this date are full (${max} patients). Please book another date`, { maxPatients: max });
 
 /**
  * Inside a booking transaction: locks the doctor's row so two bookings at the
