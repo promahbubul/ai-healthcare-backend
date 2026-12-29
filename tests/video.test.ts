@@ -1,7 +1,7 @@
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
-import { bookAppointmentSchema } from '../src/modules/appointments/appointment.schema.js';
+import { bookAppointmentSchema, rescheduleSchema } from '../src/modules/appointments/appointment.schema.js';
 import { checkAction } from '../src/modules/appointments/appointment.rules.js';
 import { callOpensAt, doctorJoinDenial, nextInQueue, parseMeetLink, patientJoinDenial, queuePosition, type QueueEntry } from '../src/modules/video/video.rules.js';
 
@@ -35,6 +35,35 @@ describe('booking an online visit', () => {
   it('does not take an email for in-person visits', () => {
     expect(bookAppointmentSchema.safeParse({ ...base, type: 'IN_PERSON', videoEmail: 'a@b.com' }).success).toBe(false);
     expect(bookAppointmentSchema.safeParse({ ...base, type: 'IN_PERSON' }).success).toBe(true);
+  });
+});
+
+describe('online visits booked by date (serial)', () => {
+  const email = { videoEmail: 'patient@gmail.com' };
+
+  it('takes a date instead of a time', () => {
+    expect(bookAppointmentSchema.safeParse({ doctorId: DOCTOR, date: '2026-12-30', type: 'ONLINE', ...email }).success).toBe(true);
+  });
+
+  it('is for online visits only, and never with a time or a held slot', () => {
+    expect(bookAppointmentSchema.safeParse({ doctorId: DOCTOR, date: '2026-12-30', type: 'IN_PERSON' }).success).toBe(false);
+    expect(
+      bookAppointmentSchema.safeParse({ doctorId: DOCTOR, date: '2026-12-30', startsAt: '2026-12-30T12:00:00Z', type: 'ONLINE', ...email }).success,
+    ).toBe(false);
+    expect(
+      bookAppointmentSchema.safeParse({ slotId: ID, date: '2026-12-30', type: 'ONLINE', ...email }).success,
+    ).toBe(false);
+  });
+
+  it('refuses a date that is not a calendar date', () => {
+    expect(bookAppointmentSchema.safeParse({ doctorId: DOCTOR, date: '30-12-2026', type: 'ONLINE', ...email }).success).toBe(false);
+  });
+
+  it('moves to another day with a date, or to a time with startsAt, not both', () => {
+    expect(rescheduleSchema.safeParse({ date: '2026-12-31' }).success).toBe(true);
+    expect(rescheduleSchema.safeParse({ startsAt: '2026-12-31T12:00:00Z' }).success).toBe(true);
+    expect(rescheduleSchema.safeParse({ date: '2026-12-31', startsAt: '2026-12-31T12:00:00Z' }).success).toBe(false);
+    expect(rescheduleSchema.safeParse({}).success).toBe(false);
   });
 });
 

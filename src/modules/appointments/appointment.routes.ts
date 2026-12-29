@@ -54,7 +54,7 @@ appointmentRouter.get('/:id', async (req: Request, res: Response) => {
 appointmentRouter.patch('/:id/reschedule', async (req: Request, res: Response) => {
   const { id } = parse(uuidParam, req.params);
   const body = parse(rescheduleSchema, req.body);
-  res.json({ success: true, data: await service.reschedule(requireAuth(req), id, body.startsAt, req.ip) });
+  res.json({ success: true, data: await service.reschedule(requireAuth(req), id, body, req.ip) });
 });
 
 appointmentRouter.post('/:id/cancel', async (req: Request, res: Response) => {

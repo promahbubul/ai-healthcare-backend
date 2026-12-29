@@ -12,12 +12,18 @@ export const holdSlotSchema = z
   })
   .strict();
 
-/** Book a slot held earlier (slotId) or book a time directly (doctorId + startsAt). */
+/**
+ * Book a slot held earlier (slotId) or book a time directly (doctorId + startsAt).
+ * Online visits are booked by day instead (doctorId + date): the patient gets the
+ * day's next serial and waits for the doctor to call them.
+ */
 export const bookAppointmentSchema = z
   .object({
     slotId: z.uuid().optional(),
     doctorId: z.uuid().optional(),
     startsAt: instant.optional(),
+    /** ONLINE only: local date in the doctor's time zone. */
+    date: z.iso.date().optional(),
     type: z.enum(['IN_PERSON', 'ONLINE']),
     /**
      * Where an in-person visit happens: one of the doctor's active clinics.
@@ -37,16 +43,24 @@ export const bookAppointmentSchema = z
     message: 'An email for the video call is only for online visits',
     path: ['videoEmail'],
   })
-  .refine((d) => d.slotId || (d.doctorId && d.startsAt), {
-    message: 'Provide slotId, or doctorId and startsAt',
+  .refine((d) => d.slotId || (d.doctorId && (d.startsAt || d.date)), {
+    message: 'Provide slotId, or doctorId and startsAt (or date for an online visit)',
     path: ['slotId'],
+  })
+  .refine((d) => !d.date || (d.type === 'ONLINE' && !d.slotId && !d.startsAt), {
+    message: 'Booking by date is for online visits, without a time',
+    path: ['date'],
   })
   .refine((d) => d.type === 'IN_PERSON' || !d.clinicId, {
     message: 'A clinic can only be chosen for an in-person visit',
     path: ['clinicId'],
   });
 
-export const rescheduleSchema = z.object({ startsAt: instant }).strict();
+/** A new time, or for an online visit booked by day, a new date (a new serial at the end of that day's queue). */
+export const rescheduleSchema = z
+  .object({ startsAt: instant.optional(), date: z.iso.date().optional() })
+  .strict()
+  .refine((d) => !!d.startsAt !== !!d.date, { message: 'Give either startsAt or date', path: ['startsAt'] });
 
 export const cancelSchema = z
   .object({ reason: z.string().trim().min(3).max(500).optional() })

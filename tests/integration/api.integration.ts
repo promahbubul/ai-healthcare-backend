@@ -456,6 +456,35 @@ check('doctor cancel without a reason → 400', r.status === 400, r.body);
 r = await call('POST', `/appointments/${a5}/cancel`, { token: D.token, body: { reason: 'Emergency at the hospital' } });
 check('POST /appointments/:id/cancel (doctor)', ok(r) && r.body.data.status === 'CANCELLED', r.body);
 
+// A6: online visit booked by date: the patient gets the day's next serial
+{
+  const video = { type: 'ONLINE', videoEmail: 'patient.video@example.com' };
+  const av = (await call('GET', `/doctors/${doctorId}/availability?days=5`, { token: P.token })).body?.data;
+  const day = [...(av?.days ?? [])].reverse().find((d: any) => d.sessions?.length && d.slots?.length >= 2);
+  check("availability lists the doctor's hours per day", !!day, av);
+  if (day) {
+    const left = day.slots.length;
+    r = await call('POST', '/appointments', { token: P.token, body: { doctorId, date: day.date, ...video } });
+    const a6 = r.body?.data?.id;
+    check('POST /appointments by date → a serial', ok(r, 201) && r.body.data.serial?.serial >= 1, r.body);
+    check(
+      'the serial takes the first free slot of the day',
+      new Date(r.body?.data?.startsAt).getTime() === new Date(day.slots[0].startsAt).getTime(),
+      { got: r.body?.data?.startsAt, want: day.slots[0].startsAt },
+    );
+    r = await call('POST', '/appointments', { token: P.token, body: { doctorId, date: day.date, ...video } });
+    check('a second serial with the same doctor that day → 409 ALREADY_IN_QUEUE', r.status === 409 && r.body?.error?.code === 'ALREADY_IN_QUEUE', r.body);
+    r = await call('GET', `/doctors/${doctorId}/availability?from=${day.date}&days=1`, { token: P.token });
+    check('one serial fewer left that day', r.body?.data?.days?.[0]?.slots?.length === left - 1, r.body?.data?.days?.[0]);
+    r = await call('POST', `/appointments/${a6}/cancel`, { token: P.token, body: {} });
+    check('patient cancels the serial', ok(r) && r.body.data.status === 'CANCELLED', r.body);
+  }
+  r = await call('POST', '/appointments', { token: P.token, body: { doctorId, date: '2020-01-01', ...video } });
+  check('a serial for a past date → 400', r.status === 400, r.body);
+  r = await call('POST', '/appointments', { token: P.token, body: { doctorId, date: '2027-01-10', type: 'IN_PERSON' } });
+  check('booking by date for an in-person visit → 400', r.status === 400, r.body);
+}
+
 // Clinic of an in-person visit
 {
   const mk = async (name: string) =>

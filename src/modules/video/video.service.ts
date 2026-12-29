@@ -115,6 +115,13 @@ function doctorExtras(row: Row, queue: Awaited<ReturnType<typeof dayQueue>>) {
   };
 }
 
+/** An online visit's place in its day's queue (for the booking reply), or null. */
+export async function serialOf(appointmentId: string) {
+  const row = await prisma.appointment.findUnique({ where: { id: appointmentId }, select });
+  if (!row || row.type !== 'ONLINE') return null;
+  return queuePosition(await dayQueue(row), row.id);
+}
+
 export async function getVideo(auth: AuthContext, id: string) {
   const { row, actor } = await load(auth, id);
   return view(row, actor);

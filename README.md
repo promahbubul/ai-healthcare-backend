@@ -188,6 +188,13 @@ Online appointments happen on Google Meet. **The doctor makes the meeting in the
 - **Booking** an `ONLINE` appointment requires `videoEmail`. This is the Google account the patient will join with.
   - The patient can change it until the visit is over (`PUT /appointments/:id/video/email`).
   - The doctor sees it, to know whom to let in.
+- **Online visits are booked by date, not by time:** `POST /appointments { doctorId, date: "YYYY-MM-DD", type: "ONLINE", videoEmail }`.
+  - The patient gets the day's next serial. The reply includes `serial: { serial, total, nowServing, ahead }`.
+  - Behind the scenes the serial takes the first free slot of the doctor's hours that day, so online serials and in-person bookings never overlap.
+  - `GET /doctors/:id/availability` gives each day's `sessions` (the doctor's hours). For an online visit, `slots.length` is the number of serials left.
+  - Refused with 409 `NO_SESSION_ON_DAY` (the doctor does not work that day), `DAY_FULL` (no serials left) or `ALREADY_IN_QUEUE` (one serial per patient, doctor and day). A past date gives 400.
+  - To move to another day: `PATCH /appointments/:id/reschedule { date }`. The patient joins the end of that day's queue.
+  - Booking an online visit at a set time (`startsAt` or a held `slotId`) still works, for older clients.
 - **Online visits run as a queue.** Patients are numbered in booking order for that doctor and day. Cancelled ones are left out.
   - The doctor sees them one by one and sends each the link when it is their turn.
   - Waiting patients see their serial, who is being seen now, and how many are ahead. They see numbers only, never names.

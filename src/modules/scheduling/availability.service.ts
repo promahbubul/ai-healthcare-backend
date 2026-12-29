@@ -130,7 +130,8 @@ export async function computeFreeSlots(
   const now = new Date();
   const from = fromDate ?? localDateOf(now, timezone);
 
-  const result: { date: string; slots: FreeSlot[] }[] = [];
+  /** sessions: the doctor's hours that day; for online visits booked by day, slots.length is the serials left. */
+  const result: { date: string; sessions: { startTime: string; endTime: string }[]; slots: FreeSlot[] }[] = [];
   if (rules.length === 0) return { timezone, days: result };
 
   const rangeStart = zonedTimeToUtc(from, '00:00', timezone);
@@ -191,7 +192,7 @@ export async function computeFreeSlots(
         slots.push({ startsAt, endsAt, localTime });
       }
     }
-    result.push({ date, slots });
+    result.push({ date, sessions: dayRules.map((r) => ({ startTime: r.startTime, endTime: r.endTime })), slots });
   }
 
   return { timezone, days: result };
