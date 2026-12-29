@@ -188,6 +188,11 @@ Online appointments happen on Google Meet. **The doctor makes the meeting in the
 - **Booking** an `ONLINE` appointment requires `videoEmail`. This is the Google account the patient will join with.
   - The patient can change it until the visit is over (`PUT /appointments/:id/video/email`).
   - The doctor sees it, to know whom to let in.
+- **Daily booking limit:** each doctor takes at most `dailyBookingLimit` bookings a day, online and in-person together. The default is 30; the doctor sets 1–100 with `PATCH /doctors/me { dailyBookingLimit }`.
+  - When a day is full, booking, holding or moving an appointment onto it returns 409 `DAY_FULL`. Availability shows that day as `full` with no slots, plus `limit` and `booked`.
+  - The check runs inside the booking transaction with the doctor's row locked, so two bookings at the same moment cannot pass the limit.
+  - Cancelled appointments do not count. Completed and no-show ones do.
+- Online serials are confirmed at once, even for a doctor who confirms other bookings by hand.
 - **Online visits are booked by date, not by time:** `POST /appointments { doctorId, date: "YYYY-MM-DD", type: "ONLINE", videoEmail }`.
   - The patient gets the day's next serial. The reply includes `serial: { serial, total, nowServing, ahead }`.
   - Behind the scenes the serial takes the first free slot of the doctor's hours that day, so online serials and in-person bookings never overlap.

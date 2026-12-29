@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { paginationQuery } from '../../common/validation/common.schema.js';
+import { SchedulingPolicy } from '../scheduling/scheduling.policy.js';
 
 export const listDoctorsQuery = paginationQuery.extend({
   q: z.string().trim().min(1).max(100).optional(),
@@ -34,6 +35,8 @@ export const updateDoctorSchema = z
     ...profileFields,
     /** false = every booking waits for the doctor to confirm it. */
     autoConfirmBookings: z.boolean(),
+    /** Most bookings taken on one day (online and in-person together), e.g. 30 or 25. */
+    dailyBookingLimit: z.number().int().min(SchedulingPolicy.DAILY_BOOKING_LIMIT_MIN).max(SchedulingPolicy.DAILY_BOOKING_LIMIT_MAX),
   })
   .partial()
   .strict();

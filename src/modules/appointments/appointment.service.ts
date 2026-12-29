@@ -12,8 +12,10 @@ import { notify } from '../notifications/notification.service.js';
 import { getPatientIdForUser } from '../patients/patient.service.js';
 import {
   computeFreeSlots,
+  dayFull,
   getAvailabilityRules,
   getBookableDoctor,
+  lockDayAndCheck,
   requireFreeSlot,
   type FreeSlot,
 } from '../scheduling/availability.service.js';
@@ -227,6 +229,7 @@ async function nextSerialSlot(doctorId: string, date: string, patientId: string,
   if (!day?.sessions.length) {
     throw AppError.conflict('The doctor does not see patients on this day. Please choose another date', 'NO_SESSION_ON_DAY');
   }
+  if (day.full) throw dayFull(day.limit);
   const sameDay = await prisma.appointment.count({
     where: {
       patientId,
@@ -328,10 +331,12 @@ export async function book(userId: string, input: BookAppointmentInput, ip?: str
   if (doctor.userId === userId) throw AppError.forbidden('You cannot book an appointment with yourself');
 
   const clinicId = await resolveClinic(doctorId, input.type, input.clinicId);
-  const status: AppointmentStatus = doctor.autoConfirmBookings ? 'CONFIRMED' : 'REQUESTED';
+  // Online visits booked by day are taken automatically until the day is full.
+  const status: AppointmentStatus = doctor.autoConfirmBookings || input.date ? 'CONFIRMED' : 'REQUESTED';
   const now = new Date();
 
   const create = (free: FreeSlot & { timezone: string }) => prisma.$transaction(async (tx) => {
+    await lockDayAndCheck(tx, doctor, free.startsAt, free.timezone);
     const slot = await claimSlot(tx, { doctorId, startsAt: free.startsAt, endsAt: free.endsAt, patientId, mode: 'BOOK' });
     const created = await tx.appointment.create({
       data: {
@@ -396,9 +401,10 @@ export async function reschedule(
 
   const doctor = await getBookableDoctor(row.doctorId);
   // A doctor who confirms manually must approve the new time as well.
-  const status: AppointmentStatus = doctor.autoConfirmBookings ? row.status : 'REQUESTED';
+  const status: AppointmentStatus = doctor.autoConfirmBookings || to.date ? row.status : 'REQUESTED';
 
   const move = (free: FreeSlot & { timezone: string }) => prisma.$transaction(async (tx) => {
+    await lockDayAndCheck(tx, doctor, free.startsAt, free.timezone, row.id);
     const slot = await claimSlot(tx, {
       doctorId: row.doctorId,
       startsAt: free.startsAt,

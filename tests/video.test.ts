@@ -2,6 +2,7 @@ import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
 import { bookAppointmentSchema, rescheduleSchema } from '../src/modules/appointments/appointment.schema.js';
+import { updateDoctorSchema } from '../src/modules/doctors/doctor.schema.js';
 import { checkAction } from '../src/modules/appointments/appointment.rules.js';
 import { callOpensAt, doctorJoinDenial, nextInQueue, parseMeetLink, patientJoinDenial, queuePosition, type QueueEntry } from '../src/modules/video/video.rules.js';
 
@@ -64,6 +65,14 @@ describe('online visits booked by date (serial)', () => {
     expect(rescheduleSchema.safeParse({ startsAt: '2026-12-31T12:00:00Z' }).success).toBe(true);
     expect(rescheduleSchema.safeParse({ date: '2026-12-31', startsAt: '2026-12-31T12:00:00Z' }).success).toBe(false);
     expect(rescheduleSchema.safeParse({}).success).toBe(false);
+  });
+});
+
+describe('daily booking limit', () => {
+  it('the doctor sets a whole number from 1 to 100, e.g. 30 or 25', () => {
+    expect(updateDoctorSchema.safeParse({ dailyBookingLimit: 30 }).success).toBe(true);
+    expect(updateDoctorSchema.safeParse({ dailyBookingLimit: 25 }).success).toBe(true);
+    for (const bad of [0, 101, 2.5, '30']) expect(updateDoctorSchema.safeParse({ dailyBookingLimit: bad }).success).toBe(false);
   });
 });
 

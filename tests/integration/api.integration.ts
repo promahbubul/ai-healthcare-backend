@@ -467,6 +467,7 @@ check('POST /appointments/:id/cancel (doctor)', ok(r) && r.body.data.status === 
     r = await call('POST', '/appointments', { token: P.token, body: { doctorId, date: day.date, ...video } });
     const a6 = r.body?.data?.id;
     check('POST /appointments by date → a serial', ok(r, 201) && r.body.data.serial?.serial >= 1, r.body);
+    check('a serial is CONFIRMED at once (the doctor confirms other bookings by hand)', r.body?.data?.status === 'CONFIRMED', r.body?.data?.status);
     check(
       'the serial takes the first free slot of the day',
       new Date(r.body?.data?.startsAt).getTime() === new Date(day.slots[0].startsAt).getTime(),
@@ -476,6 +477,21 @@ check('POST /appointments/:id/cancel (doctor)', ok(r) && r.body.data.status === 
     check('a second serial with the same doctor that day → 409 ALREADY_IN_QUEUE', r.status === 409 && r.body?.error?.code === 'ALREADY_IN_QUEUE', r.body);
     r = await call('GET', `/doctors/${doctorId}/availability?from=${day.date}&days=1`, { token: P.token });
     check('one serial fewer left that day', r.body?.data?.days?.[0]?.slots?.length === left - 1, r.body?.data?.days?.[0]);
+    // Daily limit: the doctor caps the day at what is booked now, and it fills up.
+    const booked = r.body?.data?.days?.[0]?.booked;
+    check('availability counts the day\'s bookings', typeof booked === 'number' && booked >= 1, r.body?.data?.days?.[0]);
+    r = await call('PATCH', '/doctors/me', { token: D.token, body: { dailyBookingLimit: booked } });
+    check('PATCH /doctors/me dailyBookingLimit', ok(r), r.body);
+    r = await call('GET', '/doctors/me', { token: D.token });
+    check('the doctor sees their daily limit', r.body?.data?.dailyBookingLimit === booked, r.body?.data?.dailyBookingLimit);
+    r = await call('GET', `/doctors/${doctorId}/availability?from=${day.date}&days=1`, { token: P.token });
+    check('a full day shows full, with no slots', r.body?.data?.days?.[0]?.full === true && r.body.data.days[0].slots.length === 0, r.body?.data?.days?.[0]);
+    r = await call('POST', '/appointments', { token: P.token, body: { doctorId, startsAt: day.slots[1].startsAt, type: 'IN_PERSON' } });
+    check('booking on a full day → 409 DAY_FULL', r.status === 409 && r.body?.error?.code === 'DAY_FULL', r.body);
+    r = await call('PATCH', '/doctors/me', { token: D.token, body: { dailyBookingLimit: 0 } });
+    check('a daily limit below 1 → 400', r.status === 400, r.body);
+    r = await call('PATCH', '/doctors/me', { token: D.token, body: { dailyBookingLimit: 30 } });
+    check('daily limit back to 30', ok(r), r.body);
     r = await call('POST', `/appointments/${a6}/cancel`, { token: P.token, body: {} });
     check('patient cancels the serial', ok(r) && r.body.data.status === 'CANCELLED', r.body);
   }
