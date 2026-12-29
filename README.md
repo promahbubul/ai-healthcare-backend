@@ -15,6 +15,8 @@ npm install                     # also runs `prisma generate`
 cp .env.example .env            # then fill DATABASE_URL, JWT_ACCESS_SECRET, HMAC_SECRET
 npx prisma migrate deploy       # create tables
 npm run db:seed                 # specialties + admin from SEED_ADMIN_* vars
+npm run db:seed:demo            # development only: 5 demo doctors with sessions, demo patient
+                                #   patient +8801712345678 / Health123, doctor +8801812345678 / Doctor123
 npm run dev                     # http://localhost:5000
 ```
 
@@ -53,6 +55,7 @@ For local scripts you can set `MFA_REQUIRED_ROLES=` (empty) to switch this off.
 | `npm run prisma:migrate` | Create/apply a migration |
 | `npm run prisma:studio` | Browse the database |
 | `npm run db:seed` | Seed reference data |
+| `npm run db:seed:demo` | Development demo doctors, sessions and accounts (refuses production) |
 
 ## Structure
 
