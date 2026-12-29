@@ -58,7 +58,7 @@ const PW = 'Smoke12345';
 async function signUp(role: 'PATIENT' | 'DOCTOR', tag: string) {
   const email = `full-${tag}-${stamp}@example.com`;
   const reg = await call('POST', '/auth/register', {
-    body: { fullName: `Full ${tag}`, email, password: PW, role, acceptedTermsVersion: '2026-12-v1' },
+    body: { fullName: `Full ${tag}`, email, password: PW, role, acceptedTermsVersion: '2026-12-v2' },
   });
   if (reg.status !== 201) throw new Error(`register ${tag}: ${JSON.stringify(reg.body)}`);
   await sleep(300);
@@ -97,7 +97,7 @@ check('register + verify-otp for patient, doctor and 3 more users', P.token && D
 // resend-otp: the newest code works, the old one does not
 {
   const email = `full-resend-${stamp}@example.com`;
-  await call('POST', '/auth/register', { body: { fullName: 'Full resend', email, password: PW, acceptedTermsVersion: '2026-12-v1' } });
+  await call('POST', '/auth/register', { body: { fullName: 'Full resend', email, password: PW, acceptedTermsVersion: '2026-12-v2' } });
   await sleep(300);
   const first = otpFor(email);
   r = await call('POST', '/auth/resend-otp', { body: { identifier: email } });

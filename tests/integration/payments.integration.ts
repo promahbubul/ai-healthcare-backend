@@ -66,7 +66,7 @@ const stamp = Date.now();
 const PW = 'Smoke12345';
 async function patient(tag: string) {
   const email = `pay-${tag}-${stamp}@example.com`;
-  const reg = await call('POST', '/auth/register', { body: { fullName: `Pay ${tag}`, email, password: PW, role: 'PATIENT', acceptedTermsVersion: '2026-12-v1' } });
+  const reg = await call('POST', '/auth/register', { body: { fullName: `Pay ${tag}`, email, password: PW, role: 'PATIENT', acceptedTermsVersion: '2026-12-v2' } });
   if (reg.status !== 201) throw new Error(`register ${tag}: ${JSON.stringify(reg.body)}`);
   await sleep(300);
   const v = await call('POST', '/auth/verify-otp', { body: { identifier: email, code: otpFor(email) } });

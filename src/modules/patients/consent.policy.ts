@@ -6,7 +6,7 @@ import { AI_CONSENT_PURPOSE, AI_CONSENT_VERSION } from '../ai/ai.policy.js';
  * `upToDate: false` and are asked again.
  */
 export const TERMS_PURPOSE = 'TERMS_AND_PRIVACY';
-export const TERMS_VERSION = '2026-12-v1';
+export const TERMS_VERSION = '2026-12-v2';
 
 export interface ConsentPurposeInfo {
   purpose: string;
