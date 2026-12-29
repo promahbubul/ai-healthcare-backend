@@ -2,8 +2,8 @@ import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
 import { bookAppointmentSchema, rescheduleSchema } from '../src/modules/appointments/appointment.schema.js';
-import { updateDoctorSchema } from '../src/modules/doctors/doctor.schema.js';
 import { checkAction } from '../src/modules/appointments/appointment.rules.js';
+import { setAvailabilitySchema } from '../src/modules/scheduling/availability.schema.js';
 import { callOpensAt, doctorJoinDenial, nextInQueue, parseMeetLink, patientJoinDenial, queuePosition, type QueueEntry } from '../src/modules/video/video.rules.js';
 
 const app = createApp();
@@ -39,40 +39,54 @@ describe('booking an online visit', () => {
   });
 });
 
-describe('online visits booked by date (serial)', () => {
-  const email = { videoEmail: 'patient@gmail.com' };
+describe('booking a session (serial)', () => {
+  const SESSION = '4d1e3f4a-1c2d-4e5f-8a9b-0c1d2e3f4a5b';
+  const session = { sessionId: SESSION, date: '2026-12-30' };
 
-  it('takes a date instead of a time', () => {
-    expect(bookAppointmentSchema.safeParse({ doctorId: DOCTOR, date: '2026-12-30', type: 'ONLINE', ...email }).success).toBe(true);
+  it('takes a session and a date; the session decides clinic or online', () => {
+    expect(bookAppointmentSchema.safeParse(session).success).toBe(true);
+    expect(bookAppointmentSchema.safeParse({ ...session, videoEmail: 'patient@gmail.com' }).success).toBe(true);
+    expect(bookAppointmentSchema.safeParse({ ...session, type: 'ONLINE', videoEmail: 'patient@gmail.com' }).success).toBe(true);
   });
 
-  it('is for online visits only, and never with a time or a held slot', () => {
-    expect(bookAppointmentSchema.safeParse({ doctorId: DOCTOR, date: '2026-12-30', type: 'IN_PERSON' }).success).toBe(false);
-    expect(
-      bookAppointmentSchema.safeParse({ doctorId: DOCTOR, date: '2026-12-30', startsAt: '2026-12-30T12:00:00Z', type: 'ONLINE', ...email }).success,
-    ).toBe(false);
-    expect(
-      bookAppointmentSchema.safeParse({ slotId: ID, date: '2026-12-30', type: 'ONLINE', ...email }).success,
-    ).toBe(false);
+  it('needs both sessionId and date, and never a time or a held slot with them', () => {
+    expect(bookAppointmentSchema.safeParse({ sessionId: SESSION }).success).toBe(false);
+    expect(bookAppointmentSchema.safeParse({ date: '2026-12-30', doctorId: DOCTOR, type: 'ONLINE', videoEmail: 'a@gmail.com' }).success).toBe(false);
+    expect(bookAppointmentSchema.safeParse({ ...session, startsAt: '2026-12-30T12:00:00Z' }).success).toBe(false);
+    expect(bookAppointmentSchema.safeParse({ ...session, slotId: ID }).success).toBe(false);
+    expect(bookAppointmentSchema.safeParse({ ...session, date: '30-12-2026' }).success).toBe(false);
   });
 
-  it('refuses a date that is not a calendar date', () => {
-    expect(bookAppointmentSchema.safeParse({ doctorId: DOCTOR, date: '30-12-2026', type: 'ONLINE', ...email }).success).toBe(false);
+  it('a time booking (older clients) still needs a type', () => {
+    expect(bookAppointmentSchema.safeParse({ doctorId: DOCTOR, startsAt: '2026-12-30T12:00:00Z' }).success).toBe(false);
+    expect(bookAppointmentSchema.safeParse({ doctorId: DOCTOR, startsAt: '2026-12-30T12:00:00Z', type: 'IN_PERSON' }).success).toBe(true);
   });
 
-  it('moves to another day with a date, or to a time with startsAt, not both', () => {
-    expect(rescheduleSchema.safeParse({ date: '2026-12-31' }).success).toBe(true);
+  it('moves to another session (sessionId + date) or to a time, not both', () => {
+    expect(rescheduleSchema.safeParse(session).success).toBe(true);
     expect(rescheduleSchema.safeParse({ startsAt: '2026-12-31T12:00:00Z' }).success).toBe(true);
-    expect(rescheduleSchema.safeParse({ date: '2026-12-31', startsAt: '2026-12-31T12:00:00Z' }).success).toBe(false);
+    expect(rescheduleSchema.safeParse({ ...session, startsAt: '2026-12-31T12:00:00Z' }).success).toBe(false);
+    expect(rescheduleSchema.safeParse({ date: '2026-12-31' }).success).toBe(false);
     expect(rescheduleSchema.safeParse({}).success).toBe(false);
   });
 });
 
-describe('daily booking limit', () => {
-  it('the doctor sets a whole number from 1 to 100, e.g. 30 or 25', () => {
-    expect(updateDoctorSchema.safeParse({ dailyBookingLimit: 30 }).success).toBe(true);
-    expect(updateDoctorSchema.safeParse({ dailyBookingLimit: 25 }).success).toBe(true);
-    for (const bad of [0, 101, 2.5, '30']) expect(updateDoctorSchema.safeParse({ dailyBookingLimit: bad }).success).toBe(false);
+describe("doctor's weekly sessions", () => {
+  const rule = { weekday: 3, startTime: '13:00', endTime: '15:00' };
+
+  it('are at the clinic with 30 patients unless the doctor says otherwise', () => {
+    const r = setAvailabilitySchema.parse({ rules: [rule] }).rules[0]!;
+    expect(r.type).toBe('IN_PERSON');
+    expect(r.maxPatients).toBe(30);
+  });
+
+  it('can be online, with the doctor\'s own limit (e.g. 25)', () => {
+    const r = setAvailabilitySchema.parse({ rules: [{ ...rule, type: 'ONLINE', maxPatients: 25 }] }).rules[0]!;
+    expect(r).toMatchObject({ type: 'ONLINE', maxPatients: 25 });
+  });
+
+  it('refuses a limit outside 1-100', () => {
+    for (const bad of [0, 101, 2.5]) expect(setAvailabilitySchema.safeParse({ rules: [{ ...rule, maxPatients: bad }] }).success).toBe(false);
   });
 });
 

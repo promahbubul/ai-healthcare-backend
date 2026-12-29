@@ -1,5 +1,5 @@
 import { AppError } from '../../common/errors/app-error.js';
-import { addDays, localDateOf, zonedTimeToUtc } from '../../common/utils/time.js';
+import { addDays, zonedTimeToUtc } from '../../common/utils/time.js';
 import { paginated, toSkipTake, type Pagination } from '../../common/validation/common.schema.js';
 import { prisma, type Tx } from '../../database/prisma.js';
 import type { Prisma } from '../../generated/prisma/client.js';
@@ -10,15 +10,8 @@ import { recordAudit } from '../audit-logs/audit-log.service.js';
 import { getOwnDoctorProfile } from '../doctors/doctor.service.js';
 import { notify } from '../notifications/notification.service.js';
 import { getPatientIdForUser } from '../patients/patient.service.js';
-import {
-  computeFreeSlots,
-  dayFull,
-  getAvailabilityRules,
-  getBookableDoctor,
-  lockDayAndCheck,
-  requireFreeSlot,
-  type FreeSlot,
-} from '../scheduling/availability.service.js';
+import { getAvailabilityRules, getBookableDoctor, requireFreeSlot } from '../scheduling/availability.service.js';
+import { lockSessionAndCheck, requireOpenSession, serialsFor } from '../scheduling/session.service.js';
 import { ACTIVE_APPOINTMENT_STATUSES } from '../scheduling/scheduling.policy.js';
 import { claimSlot, releasePatientHolds, releaseSlot } from '../scheduling/slot.service.js';
 import * as video from '../video/video.service.js';
@@ -65,7 +58,7 @@ function ageFrom(dob: Date | null) {
   return age;
 }
 
-function toView(row: AppointmentRow, actor: Actor) {
+function toView(row: AppointmentRow, actor: Actor, serials?: Map<string, number>) {
   // Admins get the operational view only, as in /admin/appointments: no visit
   // reason, cancellation text, follow-up plan or prescriptions (clinical content).
   const clinical = actor !== 'ADMIN';
@@ -85,6 +78,8 @@ function toView(row: AppointmentRow, actor: Actor) {
     completedAt: row.completedAt,
     rescheduleCount: row.rescheduleCount,
     createdAt: row.createdAt,
+    /** place in its session's queue (booking order); null when cancelled */
+    serial: serials?.get(row.id) ?? null,
     doctor: {
       id: row.doctor.id,
       fullName: row.doctor.user.fullName,
@@ -159,7 +154,7 @@ async function transition(
 
 async function detail(id: string, actor: Actor) {
   const row = await prisma.appointment.findUniqueOrThrow({ where: { id }, include: appointmentInclude });
-  return toView(row, actor);
+  return toView(row, actor, await serialsFor([row]));
 }
 
 async function assertPatientFree(patientId: string, startsAt: Date, endsAt: Date, excludeId?: string) {
@@ -210,67 +205,101 @@ async function resolveClinic(doctorId: string, type: 'IN_PERSON' | 'ONLINE', cli
   return links[0]?.clinicId ?? null;
 }
 
-// ─────────────────────────── Online visits by day ───────────────────────────
+// ─────────────────────────── Sessions ───────────────────────────
 
-const SERIAL_ATTEMPTS = 3;
+const typeMismatch = (sessionType: 'IN_PERSON' | 'ONLINE') =>
+  new AppError(
+    400,
+    'SESSION_TYPE_MISMATCH',
+    sessionType === 'ONLINE' ? 'This session is online. Choose a clinic session for a clinic visit' : 'This session is at the clinic. Choose an online session for a video visit',
+    { field: 'type', sessionType },
+  );
 
-/**
- * Online visits are booked by day: the patient takes the day's next serial, which
- * is the first free slot of the doctor's hours that day (so in-person bookings and
- * online serials never overlap). Everyone waits from the start of the session and
- * the doctor calls them in serial order.
- */
-async function nextSerialSlot(doctorId: string, date: string, patientId: string, excludeId?: string) {
-  const { days, timezone } = await computeFreeSlots(doctorId, date, 1, patientId);
-  const day = days[0];
-  if (date < localDateOf(new Date(), timezone)) {
-    throw AppError.badRequest('Choose today or a later date', [{ path: 'date', message: 'In the past' }]);
-  }
-  if (!day?.sessions.length) {
-    throw AppError.conflict('The doctor does not see patients on this day. Please choose another date', 'NO_SESSION_ON_DAY');
-  }
-  if (day.full) throw dayFull(day.limit);
-  const sameDay = await prisma.appointment.count({
+/** One serial per patient per session (a double tap must not book twice). */
+async function assertNotInSession(
+  db: Pick<Tx, 'appointment'>,
+  patientId: string,
+  doctorId: string,
+  window: { startsAt: Date; endsAt: Date },
+  excludeId?: string,
+) {
+  const mine = await db.appointment.count({
     where: {
       patientId,
       doctorId,
-      type: 'ONLINE',
       status: { in: [...ACTIVE_APPOINTMENT_STATUSES] },
-      startsAt: { gte: zonedTimeToUtc(date, '00:00', timezone), lt: zonedTimeToUtc(addDays(date, 1), '00:00', timezone) },
+      startsAt: { gte: window.startsAt, lt: window.endsAt },
       ...(excludeId ? { NOT: { id: excludeId } } : {}),
     },
   });
-  if (sameDay) throw AppError.conflict('You already have a serial with this doctor on this day', 'ALREADY_IN_QUEUE');
-
-  for (const slot of day.slots) {
-    const clash = await prisma.appointment.count({
-      where: {
-        patientId,
-        status: { in: [...ACTIVE_APPOINTMENT_STATUSES] },
-        startsAt: { lt: slot.endsAt },
-        endsAt: { gt: slot.startsAt },
-        ...(excludeId ? { NOT: { id: excludeId } } : {}),
-      },
-    });
-    if (!clash) return { ...slot, timezone };
-  }
-  throw AppError.conflict('No serials are left on this day. Please choose another date', 'DAY_FULL');
+  if (mine) throw AppError.conflict('You already have a serial in this session', 'ALREADY_IN_QUEUE');
 }
 
-/** Runs `attempt` with the day's next serial, trying again if someone took that slot a moment earlier. */
-async function withSerial<T>(
-  find: () => Promise<FreeSlot & { timezone: string }>,
-  attempt: (free: FreeSlot & { timezone: string }) => Promise<T>,
-) {
-  for (let i = 1; ; i++) {
-    const free = await find();
-    try {
-      return await attempt(free);
-    } catch (err) {
-      if (i < SERIAL_ATTEMPTS && err instanceof AppError && err.code === 'SLOT_UNAVAILABLE') continue;
-      throw err;
-    }
+/**
+ * Books a session: the patient gets its next serial. The session decides the
+ * type (clinic or online); everyone in it shares its start and end, and the
+ * doctor sees them in serial order. Taken at once until the session is full.
+ */
+async function bookSession(userId: string, patientId: string, input: BookAppointmentInput, ip?: string) {
+  const { rule, view } = await requireOpenSession(input.sessionId!, input.date!);
+  if (input.doctorId && input.doctorId !== rule.doctorId) {
+    throw AppError.badRequest('This session belongs to another doctor', [{ path: 'sessionId', message: 'Another doctor' }]);
   }
+  if (input.type && input.type !== rule.type) throw typeMismatch(rule.type);
+  const doctor = await getBookableDoctor(rule.doctorId);
+  if (doctor.userId === userId) throw AppError.forbidden('You cannot book an appointment with yourself');
+  if (rule.type === 'ONLINE' && !input.videoEmail) {
+    throw AppError.badRequest('Give the Google account email you will join the video call with', [{ path: 'videoEmail', message: 'Required' }]);
+  }
+  if (rule.type === 'IN_PERSON' && input.videoEmail) {
+    throw AppError.badRequest('An email for the video call is only for online visits', [{ path: 'videoEmail', message: 'Online visits only' }]);
+  }
+  if (rule.type === 'ONLINE' && input.clinicId) {
+    throw AppError.badRequest('A clinic can only be chosen for an in-person visit', [{ path: 'clinicId', message: 'In-person only' }]);
+  }
+  const clinicId = await resolveClinic(rule.doctorId, rule.type, input.clinicId);
+  const now = new Date();
+
+  const appointment = await prisma.$transaction(async (tx) => {
+    await lockSessionAndCheck(tx, rule.doctorId, view, rule.maxPatients);
+    await assertNotInSession(tx, patientId, rule.doctorId, view);
+    const created = await tx.appointment.create({
+      data: {
+        patientId,
+        doctorId: rule.doctorId,
+        clinicId,
+        type: rule.type,
+        status: 'CONFIRMED',
+        startsAt: view.startsAt,
+        endsAt: view.endsAt,
+        timezone: rule.timezone,
+        feeAmount: doctor.consultationFee,
+        currency: doctor.currency,
+        reason: input.reason ?? null,
+        confirmedAt: now,
+      },
+    });
+    if (rule.type === 'ONLINE') {
+      await tx.videoMeeting.create({ data: { appointmentId: created.id, patientEmail: input.videoEmail! } });
+    }
+    await recordAudit(
+      {
+        actorId: userId,
+        action: 'APPOINTMENT_BOOKED',
+        resourceType: 'appointment',
+        resourceId: created.id,
+        ip,
+        metadata: { status: 'CONFIRMED', sessionId: rule.id, date: input.date },
+      },
+      tx,
+    );
+    const data = { appointmentId: created.id };
+    await notify(tx, doctor.userId, 'APPOINTMENT_BOOKED', ...N.booked, data);
+    await notify(tx, userId, 'APPOINTMENT_CONFIRMED', ...N.confirmed, data);
+    return created;
+  });
+
+  return detail(appointment.id, 'PATIENT');
 }
 
 // ─────────────────────────── Patient ───────────────────────────
@@ -309,8 +338,12 @@ export async function releaseHold(userId: string, slotId: string) {
 
 export async function book(userId: string, input: BookAppointmentInput, ip?: string) {
   const patientId = await getPatientIdForUser(userId);
+  if (input.sessionId) return bookSession(userId, patientId, input, ip);
+
+  // Older clients: a held slot or a time.
+  const type = input.type!;
   let doctorId: string;
-  let startsAt: Date | null = null;
+  let startsAt: Date;
 
   if (input.slotId) {
     const slot = await prisma.appointmentSlot.findUnique({ where: { id: input.slotId } });
@@ -324,19 +357,22 @@ export async function book(userId: string, input: BookAppointmentInput, ip?: str
     startsAt = slot.startsAt;
   } else {
     doctorId = input.doctorId!;
-    startsAt = input.startsAt ?? null;
+    startsAt = input.startsAt!;
   }
 
   const doctor = await getBookableDoctor(doctorId);
   if (doctor.userId === userId) throw AppError.forbidden('You cannot book an appointment with yourself');
 
-  const clinicId = await resolveClinic(doctorId, input.type, input.clinicId);
-  // Online visits booked by day are taken automatically until the day is full.
-  const status: AppointmentStatus = doctor.autoConfirmBookings || input.date ? 'CONFIRMED' : 'REQUESTED';
+  // Re-validate against the live schedule (time off may have been added since the hold).
+  const free = await requireFreeSlot(doctorId, startsAt, patientId);
+  if (free.session.type !== type) throw typeMismatch(free.session.type);
+  await assertPatientFree(patientId, free.startsAt, free.endsAt);
+  const clinicId = await resolveClinic(doctorId, type, input.clinicId);
+  const status: AppointmentStatus = doctor.autoConfirmBookings ? 'CONFIRMED' : 'REQUESTED';
   const now = new Date();
 
-  const create = (free: FreeSlot & { timezone: string }) => prisma.$transaction(async (tx) => {
-    await lockDayAndCheck(tx, doctor, free.startsAt, free.timezone);
+  const appointment = await prisma.$transaction(async (tx) => {
+    await lockSessionAndCheck(tx, doctorId, free.session, free.session.maxPatients);
     const slot = await claimSlot(tx, { doctorId, startsAt: free.startsAt, endsAt: free.endsAt, patientId, mode: 'BOOK' });
     const created = await tx.appointment.create({
       data: {
@@ -344,7 +380,7 @@ export async function book(userId: string, input: BookAppointmentInput, ip?: str
         doctorId,
         slotId: slot.id,
         clinicId,
-        type: input.type,
+        type,
         status,
         startsAt: free.startsAt,
         endsAt: free.endsAt,
@@ -355,7 +391,7 @@ export async function book(userId: string, input: BookAppointmentInput, ip?: str
         confirmedAt: status === 'CONFIRMED' ? now : null,
       },
     });
-    if (input.type === 'ONLINE') {
+    if (type === 'ONLINE') {
       await tx.videoMeeting.create({ data: { appointmentId: created.id, patientEmail: input.videoEmail! } });
     }
     await recordAudit(
@@ -369,42 +405,68 @@ export async function book(userId: string, input: BookAppointmentInput, ip?: str
     return created;
   });
 
-  if (input.date) {
-    const appointment = await withSerial(() => nextSerialSlot(doctorId, input.date!, patientId), create);
-    return { ...(await detail(appointment.id, 'PATIENT')), serial: await video.serialOf(appointment.id) };
-  }
-
-  // Re-validate against the live schedule (time off may have been added since the hold).
-  const free = await requireFreeSlot(doctorId, startsAt!, patientId);
-  await assertPatientFree(patientId, free.startsAt, free.endsAt);
-  const appointment = await create(free);
   return detail(appointment.id, 'PATIENT');
 }
 
 export async function reschedule(
   auth: AuthContext,
   id: string,
-  to: { startsAt?: Date; date?: string },
+  to: { startsAt?: Date; sessionId?: string; date?: string },
   ip?: string,
 ) {
   const { row, actor } = await loadForActor(auth, id);
   enforce(row, actor, 'reschedule');
-  if (to.date && row.type !== 'ONLINE') {
-    throw AppError.badRequest('Only an online visit moves by date. Choose a new time', [{ path: 'date', message: 'Online visits only' }]);
+  if (to.sessionId) await moveToSession(auth, row, to.sessionId, to.date!, ip);
+  else await moveToTime(auth, row, to.startsAt!, ip);
+  await video.clearLink(row.id);
+  return detail(row.id, actor);
+}
+
+/** To another session of the same doctor and type: a new serial at the end of it. Stays confirmed. */
+async function moveToSession(auth: AuthContext, row: AppointmentRow, sessionId: string, date: string, ip?: string) {
+  const { rule, view } = await requireOpenSession(sessionId, date);
+  if (rule.doctorId !== row.doctorId) {
+    throw AppError.badRequest('Choose a session of the same doctor', [{ path: 'sessionId', message: 'Another doctor' }]);
   }
-  if (to.date && to.date === localDateOf(row.startsAt, row.timezone)) {
-    throw AppError.badRequest('The new date is the same as the current date');
+  if (rule.type !== row.type) {
+    throw new AppError(
+      400,
+      'SESSION_TYPE_MISMATCH',
+      row.type === 'ONLINE' ? 'Choose another online session' : 'Choose another clinic session',
+      { field: 'sessionId', sessionType: rule.type },
+    );
   }
-  if (to.startsAt && to.startsAt.getTime() === row.startsAt.getTime()) {
+  if (view.startsAt.getTime() === row.startsAt.getTime()) throw AppError.badRequest('This is already your session');
+
+  await prisma.$transaction(async (tx) => {
+    await lockSessionAndCheck(tx, row.doctorId, view, rule.maxPatients, row.id);
+    await assertNotInSession(tx, row.patientId, row.doctorId, view, row.id);
+    await transition(tx, row, {
+      slotId: null,
+      startsAt: view.startsAt,
+      endsAt: view.endsAt,
+      timezone: rule.timezone,
+      rescheduleCount: { increment: 1 },
+    });
+    if (row.slotId) await releaseSlot(tx, row.slotId);
+    await recordRescheduled(tx, auth, row, view.startsAt, ip);
+  });
+}
+
+/** Older clients: to another time. */
+async function moveToTime(auth: AuthContext, row: AppointmentRow, newStartsAt: Date, ip?: string) {
+  if (newStartsAt.getTime() === row.startsAt.getTime()) {
     throw AppError.badRequest('The new time is the same as the current time');
   }
-
   const doctor = await getBookableDoctor(row.doctorId);
+  const free = await requireFreeSlot(row.doctorId, newStartsAt, row.patientId);
+  if (free.session.type !== row.type) throw typeMismatch(free.session.type);
+  await assertPatientFree(row.patientId, free.startsAt, free.endsAt, row.id);
   // A doctor who confirms manually must approve the new time as well.
-  const status: AppointmentStatus = doctor.autoConfirmBookings || to.date ? row.status : 'REQUESTED';
+  const status: AppointmentStatus = doctor.autoConfirmBookings ? row.status : 'REQUESTED';
 
-  const move = (free: FreeSlot & { timezone: string }) => prisma.$transaction(async (tx) => {
-    await lockDayAndCheck(tx, doctor, free.startsAt, free.timezone, row.id);
+  await prisma.$transaction(async (tx) => {
+    await lockSessionAndCheck(tx, row.doctorId, free.session, free.session.maxPatients, row.id);
     const slot = await claimSlot(tx, {
       doctorId: row.doctorId,
       startsAt: free.startsAt,
@@ -421,31 +483,23 @@ export async function reschedule(
       rescheduleCount: { increment: 1 },
     });
     if (row.slotId) await releaseSlot(tx, row.slotId);
-    await recordAudit(
-      {
-        actorId: auth.userId,
-        action: 'APPOINTMENT_RESCHEDULED',
-        resourceType: 'appointment',
-        resourceId: row.id,
-        ip,
-        metadata: { from: row.startsAt.toISOString(), to: free.startsAt.toISOString() },
-      },
-      tx,
-    );
-    await notify(tx, row.doctor.userId, 'APPOINTMENT_RESCHEDULED', ...N.rescheduled, { appointmentId: row.id });
+    await recordRescheduled(tx, auth, row, free.startsAt, ip);
   });
+}
 
-  if (to.date) {
-    await withSerial(() => nextSerialSlot(row.doctorId, to.date!, row.patientId, row.id), move);
-  } else {
-    const free = await requireFreeSlot(row.doctorId, to.startsAt!, row.patientId);
-    await assertPatientFree(row.patientId, free.startsAt, free.endsAt, row.id);
-    await move(free);
-  }
-  await video.clearLink(row.id);
-
-  const view = await detail(row.id, actor);
-  return to.date ? { ...view, serial: await video.serialOf(row.id) } : view;
+async function recordRescheduled(tx: Tx, auth: AuthContext, row: AppointmentRow, to: Date, ip?: string) {
+  await recordAudit(
+    {
+      actorId: auth.userId,
+      action: 'APPOINTMENT_RESCHEDULED',
+      resourceType: 'appointment',
+      resourceId: row.id,
+      ip,
+      metadata: { from: row.startsAt.toISOString(), to: to.toISOString() },
+    },
+    tx,
+  );
+  await notify(tx, row.doctor.userId, 'APPOINTMENT_RESCHEDULED', ...N.rescheduled, { appointmentId: row.id });
 }
 
 // ─────────────────────────── Shared ───────────────────────────
@@ -455,7 +509,7 @@ export async function getAppointment(auth: AuthContext, id: string, ip?: string)
   if (actor === 'ADMIN') {
     await recordAudit({ actorId: auth.userId, action: 'ADMIN_APPOINTMENT_VIEWED', resourceType: 'appointment', resourceId: id, ip });
   }
-  return toView(row, actor);
+  return toView(row, actor, await serialsFor([row]));
 }
 
 export async function cancel(auth: AuthContext, id: string, reason: string | undefined, ip?: string) {
@@ -596,13 +650,15 @@ async function list(where: Prisma.AppointmentWhereInput, ascending: boolean, act
     prisma.appointment.findMany({
       where,
       include: appointmentInclude,
-      orderBy: { startsAt: ascending ? 'asc' : 'desc' },
+      // same session: serial order
+      orderBy: [{ startsAt: ascending ? 'asc' : 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
       ...toSkipTake(pagination),
     }),
     prisma.appointment.count({ where }),
   ]);
+  const serials = await serialsFor(rows);
   return paginated(
-    rows.map((r) => toView(r, actor)),
+    rows.map((r) => toView(r, actor, serials)),
     total,
     pagination,
   );

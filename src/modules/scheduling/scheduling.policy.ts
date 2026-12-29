@@ -21,11 +21,10 @@ export const SchedulingPolicy = {
   START_EARLY_MINUTES: 15,
   /** A doctor may mark a no-show only after this much time past the start. */
   NO_SHOW_AFTER_MINUTES: 15,
-  /** Most bookings a doctor takes on one day, unless they set their own (DoctorProfile.dailyBookingLimit). */
-  DAILY_BOOKING_LIMIT: 30,
-  /** The range a doctor may set their daily limit to. */
-  DAILY_BOOKING_LIMIT_MIN: 1,
-  DAILY_BOOKING_LIMIT_MAX: 100,
+  /** Patients one session takes unless the doctor sets otherwise, and the range they may set. */
+  SESSION_MAX_PATIENTS: 30,
+  SESSION_MAX_PATIENTS_MIN: 1,
+  SESSION_MAX_PATIENTS_MAX: 100,
   /** Longest single time-off block a doctor can enter. */
   MAX_TIME_OFF_DAYS: 90,
 } as const;

@@ -9,9 +9,11 @@ import {
   weekdayOf,
   zonedTimeToUtc,
 } from '../../common/utils/time.js';
-import { prisma, type Tx } from '../../database/prisma.js';
+import { prisma } from '../../database/prisma.js';
 import { recordAudit } from '../audit-logs/audit-log.service.js';
+import type { AppointmentType } from '../../generated/prisma/enums.js';
 import type { CreateTimeOffInput, SetAvailabilityInput } from './availability.schema.js';
+import { listSessions, type SessionView } from './session.service.js';
 import { ACTIVE_APPOINTMENT_STATUSES, SchedulingPolicy } from './scheduling.policy.js';
 
 const DEFAULT_TZ = 'Asia/Dhaka';
@@ -21,13 +23,15 @@ export interface FreeSlot {
   endsAt: Date;
   /** Local wall-clock start in the doctor's time zone, for display. */
   localTime: string;
+  /** the session this time belongs to: its type, window and size */
+  session: { id: string; type: AppointmentType; startsAt: Date; endsAt: Date; maxPatients: number };
 }
 
 /** Doctors that patients may see and book: approved and active. */
 export async function getBookableDoctor(doctorId: string) {
   const doctor = await prisma.doctorProfile.findFirst({
     where: { id: doctorId, verificationStatus: 'APPROVED', user: { status: 'ACTIVE' } },
-    select: { id: true, userId: true, consultationFee: true, currency: true, autoConfirmBookings: true, dailyBookingLimit: true },
+    select: { id: true, userId: true, consultationFee: true, currency: true, autoConfirmBookings: true },
   });
   if (!doctor) throw AppError.notFound('Doctor');
   return doctor;
@@ -39,7 +43,7 @@ export async function getAvailabilityRules(doctorId: string) {
   const rules = await prisma.doctorAvailability.findMany({
     where: { doctorId },
     orderBy: [{ weekday: 'asc' }, { startTime: 'asc' }],
-    select: { id: true, weekday: true, startTime: true, endTime: true, slotMinutes: true, timezone: true },
+    select: { id: true, weekday: true, startTime: true, endTime: true, slotMinutes: true, timezone: true, type: true, maxPatients: true },
   });
   return { timezone: rules[0]?.timezone ?? DEFAULT_TZ, rules };
 }
@@ -112,46 +116,6 @@ export async function removeTimeOff(userId: string, doctorId: string, id: string
   await recordAudit({ actorId: userId, action: 'DOCTOR_TIME_OFF_REMOVED', resourceType: 'doctor_time_off', resourceId: id, ip });
 }
 
-// ─────────────────────────── Daily limit ───────────────────────────
-
-/** UTC bounds of a local date in the doctor's time zone. */
-const dayRange = (date: string, timezone: string) => ({
-  gte: zonedTimeToUtc(date, '00:00', timezone),
-  lt: zonedTimeToUtc(addDays(date, 1), '00:00', timezone),
-});
-
-/** Bookings that count against the daily limit: every appointment that day except cancelled ones. */
-export function countDayBookings(
-  db: Pick<Tx, 'appointment'>,
-  doctorId: string,
-  date: string,
-  timezone: string,
-  excludeId?: string,
-) {
-  return db.appointment.count({
-    where: { doctorId, status: { not: 'CANCELLED' }, startsAt: dayRange(date, timezone), ...(excludeId ? { NOT: { id: excludeId } } : {}) },
-  });
-}
-
-export const dayFull = (limit: number) =>
-  new AppError(409, 'DAY_FULL', `This doctor takes ${limit} bookings a day and this day is full. Please choose another date`, { limit });
-
-/**
- * Inside a booking transaction: locks the doctor's row so two bookings at the
- * same moment cannot both take the last place of the day, then checks the count.
- */
-export async function lockDayAndCheck(
-  tx: Tx,
-  doctor: { id: string; dailyBookingLimit: number },
-  startsAt: Date,
-  timezone: string,
-  excludeId?: string,
-) {
-  await tx.$queryRaw`SELECT id FROM doctor_profiles WHERE id = ${doctor.id} FOR UPDATE`;
-  const booked = await countDayBookings(tx, doctor.id, localDateOf(startsAt, timezone), timezone, excludeId);
-  if (booked >= doctor.dailyBookingLimit) throw dayFull(doctor.dailyBookingLimit);
-}
-
 // ─────────────────────────── Free slots ───────────────────────────
 
 /**
@@ -171,29 +135,17 @@ export async function computeFreeSlots(
   const from = fromDate ?? localDateOf(now, timezone);
 
   /**
-   * sessions: the doctor's hours that day. limit / booked: the doctor's daily
-   * limit and bookings so far; a full day has no slots. For online visits booked
-   * by day, slots.length is the serials left.
+   * sessions: what patients book. Each is the doctor's clinic or online hours
+   * that day, with how many places are left. slots: free single times (older
+   * clients that book a time).
    */
-  const result: {
-    date: string;
-    sessions: { startTime: string; endTime: string }[];
-    limit: number;
-    booked: number;
-    full: boolean;
-    slots: FreeSlot[];
-  }[] = [];
+  const result: { date: string; sessions: SessionView[]; slots: FreeSlot[] }[] = [];
   if (rules.length === 0) return { timezone, days: result };
 
   const rangeStart = zonedTimeToUtc(from, '00:00', timezone);
   const rangeEnd = zonedTimeToUtc(addDays(from, days), '00:00', timezone);
 
-  const [profile, dayBookings, timeOff, appointments, blockedSlots] = await Promise.all([
-    prisma.doctorProfile.findUnique({ where: { id: doctorId }, select: { dailyBookingLimit: true } }),
-    prisma.appointment.findMany({
-      where: { doctorId, status: { not: 'CANCELLED' }, startsAt: { gte: rangeStart, lt: rangeEnd } },
-      select: { startsAt: true },
-    }),
+  const [timeOff, appointments, blockedSlots] = await Promise.all([
     prisma.doctorTimeOff.findMany({
       where: { doctorId, startsAt: { lt: rangeEnd }, endsAt: { gt: rangeStart } },
       select: { startsAt: true, endsAt: true },
@@ -225,12 +177,7 @@ export async function computeFreeSlots(
   ]);
 
   const busy = [...timeOff, ...appointments, ...blockedSlots];
-  const limit = profile?.dailyBookingLimit ?? SchedulingPolicy.DAILY_BOOKING_LIMIT;
-  const bookedOn = new Map<string, number>();
-  for (const a of dayBookings) {
-    const d = localDateOf(a.startsAt, timezone);
-    bookedOn.set(d, (bookedOn.get(d) ?? 0) + 1);
-  }
+  const sessionsByDate = await listSessions(doctorId, from, days, timezone, viewerPatientId);
   const earliest = addMinutes(now, SchedulingPolicy.MIN_LEAD_MINUTES);
   const latest = addMinutes(now, SchedulingPolicy.MAX_ADVANCE_DAYS * 24 * 60);
 
@@ -245,26 +192,23 @@ export async function computeFreeSlots(
 
     for (const rule of dayRules) {
       const end = timeToMinutes(rule.endTime);
+      const session = {
+        id: rule.id,
+        type: rule.type,
+        startsAt: zonedTimeToUtc(date, rule.startTime, timezone),
+        endsAt: zonedTimeToUtc(date, rule.endTime, timezone),
+        maxPatients: rule.maxPatients,
+      };
       for (let t = timeToMinutes(rule.startTime); t + rule.slotMinutes <= end; t += rule.slotMinutes) {
         const localTime = minutesToTime(t);
         const startsAt = zonedTimeToUtc(date, localTime, timezone);
         const endsAt = addMinutes(startsAt, rule.slotMinutes);
         if (startsAt < earliest || startsAt > latest) continue;
         if (busy.some((b) => rangesOverlap(startsAt, endsAt, b.startsAt, b.endsAt))) continue;
-        slots.push({ startsAt, endsAt, localTime });
+        slots.push({ startsAt, endsAt, localTime, session });
       }
     }
-    const booked = bookedOn.get(date) ?? 0;
-    const full = booked >= limit;
-    result.push({
-      date,
-      sessions: dayRules.map((r) => ({ startTime: r.startTime, endTime: r.endTime })),
-      limit,
-      booked,
-      full,
-      // never more open places than the limit leaves
-      slots: full ? [] : slots,
-    });
+    result.push({ date, sessions: sessionsByDate.get(date) ?? [], slots });
   }
 
   return { timezone, days: result };
@@ -274,7 +218,6 @@ export async function computeFreeSlots(
 export async function requireFreeSlot(doctorId: string, startsAt: Date, viewerPatientId?: string) {
   const { timezone } = await getAvailabilityRules(doctorId);
   const { days } = await computeFreeSlots(doctorId, localDateOf(startsAt, timezone), 1, viewerPatientId);
-  if (days[0]?.full) throw dayFull(days[0].limit);
   const slot = days[0]?.slots.find((s) => s.startsAt.getTime() === startsAt.getTime());
   if (!slot) {
     throw AppError.conflict('This time is not available. Please choose another slot', 'SLOT_UNAVAILABLE');

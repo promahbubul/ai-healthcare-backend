@@ -276,7 +276,19 @@ r = await call('POST', `/admin/doctors/${doctorId}/verify`, { token: A, body: { 
 check('POST /admin/doctors/:id/verify (approve)', ok(r), r.body);
 r = await call('PATCH', '/doctors/me', { token: D.token, body: { autoConfirmBookings: false, consultationFee: 900 } });
 check('PATCH /doctors/me', ok(r), r.body);
-const allDay = [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({ weekday, startTime: '00:00', endTime: '23:45', slotMinutes: 15 }));
+// Today and the next 3 days (Dhaka): 2-hour sessions, online and clinic in turn, so both kinds are always close.
+const dhakaWeekday = new Date(Date.now() + 6 * 3600_000).getUTCDay();
+const hh = (h: number) => `${String(h).padStart(2, '0')}:00`;
+const allDay = [0, 1, 2, 3].flatMap((i) =>
+  Array.from({ length: 12 }, (_, b) => ({
+    weekday: (dhakaWeekday + i) % 7,
+    startTime: hh(b * 2),
+    endTime: b === 11 ? '23:45' : hh(b * 2 + 2),
+    slotMinutes: 15,
+    type: b % 2 === 0 ? 'ONLINE' : 'IN_PERSON',
+    maxPatients: 100,
+  })),
+);
 r = await call('PUT', '/doctors/me/availability', { token: D.token, body: { timezone: 'Asia/Dhaka', rules: allDay } });
 check('PUT /doctors/me/availability', ok(r), r.body);
 r = await call('PUT', '/doctors/me/availability', { token: D.token, body: { rules: [{ weekday: 1, startTime: '09:00', endTime: '12:00' }, { weekday: 1, startTime: '11:00', endTime: '13:00' }] } });
@@ -302,24 +314,20 @@ check('GET /doctors/:id', ok(r) && r.body.data.id === doctorId, r.body);
 r = await call('GET', `/doctors/${doctorId}/availability?days=3`, { token: P.token });
 check('GET /doctors/:id/availability', ok(r), r.body);
 
-// Collect free slot start times (at least 2 h ahead, to stay clear of the change cut-off).
-function slotsFrom(body: any): string[] {
-  const out: string[] = [];
-  const walk = (v: any) => {
-    if (Array.isArray(v)) v.forEach(walk);
-    else if (v && typeof v === 'object') {
-      if (typeof v.startsAt === 'string' && v.available !== false) out.push(v.startsAt);
-      Object.values(v).forEach(walk);
-    }
-  };
-  walk(body?.data);
-  return [...new Set(out)].filter((s) => new Date(s).getTime() > Date.now() + 2 * 3600_000).sort();
+// Collect free slot start times (at least 2 h ahead, to stay clear of the change cut-off), with their session's type.
+function slotsFrom(body: any): { startsAt: string; type: string }[] {
+  const out = (body?.data?.days ?? []).flatMap((d: any) => (d.slots ?? []).map((x: any) => ({ startsAt: x.startsAt, type: x.session?.type })));
+  return out.filter((x: any) => new Date(x.startsAt).getTime() > Date.now() + 2 * 3600_000).sort((a: any, b: any) => a.startsAt.localeCompare(b.startsAt));
 }
 let slots = slotsFrom(r.body);
-if (slots.length < 12) slots = slotsFrom((await call('GET', `/doctors/${doctorId}/availability?days=5`, { token: P.token })).body);
-check('availability returns free slots', slots.length >= 12, { count: slots.length, sample: JSON.stringify(r.body).slice(0, 300) });
-let si = 0;
-const nextSlot = () => slots[(si += 2)]!; // skip one between bookings
+if (slots.length < 24) slots = slotsFrom((await call('GET', `/doctors/${doctorId}/availability?days=4`, { token: P.token })).body);
+check('availability returns free slots of both kinds', slots.filter((x) => x.type === 'ONLINE').length >= 12 && slots.filter((x) => x.type === 'IN_PERSON').length >= 12, {
+  count: slots.length,
+  sample: JSON.stringify(r.body).slice(0, 300),
+});
+const used = { ONLINE: 0, IN_PERSON: 0 } as Record<string, number>;
+/** the next free time in a session of this type (skips one between bookings) */
+const nextSlot = (type: 'ONLINE' | 'IN_PERSON' = 'ONLINE') => slots.filter((x) => x.type === type)[(used[type]! += 2)]!.startsAt;
 
 // ═════════════════════════ 5. Appointments ═════════════════════════
 // A1: hold → book → confirm → reschedule → check-in → start → notes → prescription → complete
@@ -425,7 +433,7 @@ r = await call('GET', `/prescriptions/${rx1}`, { token: S.token });
 check('another patient cannot open the prescription (404)', r.status === 404, r.body);
 
 // A2: direct booking → confirm → no-show
-r = await call('POST', '/appointments', { token: P.token, body: { doctorId, startsAt: nextSlot(), type: 'IN_PERSON' } });
+r = await call('POST', '/appointments', { token: P.token, body: { doctorId, startsAt: nextSlot('IN_PERSON'), type: 'IN_PERSON' } });
 const a2 = r.body?.data?.id;
 check('POST /appointments (direct, doctorId + startsAt)', ok(r, 201) && a2, r.body);
 await call('POST', `/appointments/${a2}/confirm`, { token: D.token });
@@ -456,49 +464,62 @@ check('doctor cancel without a reason → 400', r.status === 400, r.body);
 r = await call('POST', `/appointments/${a5}/cancel`, { token: D.token, body: { reason: 'Emergency at the hospital' } });
 check('POST /appointments/:id/cancel (doctor)', ok(r) && r.body.data.status === 'CANCELLED', r.body);
 
-// A6: online visit booked by date: the patient gets the day's next serial
+// A6: booking a session: the patient gets its next serial; the session decides clinic or online
 {
-  const video = { type: 'ONLINE', videoEmail: 'patient.video@example.com' };
-  const av = (await call('GET', `/doctors/${doctorId}/availability?days=5`, { token: P.token })).body?.data;
-  const day = [...(av?.days ?? [])].reverse().find((d: any) => d.sessions?.length && d.slots?.length >= 2);
-  check("availability lists the doctor's hours per day", !!day, av);
-  if (day) {
-    const left = day.slots.length;
-    r = await call('POST', '/appointments', { token: P.token, body: { doctorId, date: day.date, ...video } });
-    const a6 = r.body?.data?.id;
-    check('POST /appointments by date → a serial', ok(r, 201) && r.body.data.serial?.serial >= 1, r.body);
-    check('a serial is CONFIRMED at once (the doctor confirms other bookings by hand)', r.body?.data?.status === 'CONFIRMED', r.body?.data?.status);
-    check(
-      'the serial takes the first free slot of the day',
-      new Date(r.body?.data?.startsAt).getTime() === new Date(day.slots[0].startsAt).getTime(),
-      { got: r.body?.data?.startsAt, want: day.slots[0].startsAt },
+  const email = { videoEmail: 'patient.video@example.com' };
+  const sessionsOf = async () =>
+    ((await call('GET', `/doctors/${doctorId}/availability?days=4`, { token: P.token })).body?.data?.days ?? []).flatMap((d: any) => d.sessions ?? []);
+  let all = await sessionsOf();
+  // tomorrow or later, so nothing closes while the test runs
+  const later = all.filter((x: any) => !x.closed && new Date(x.startsAt).getTime() > Date.now() + 24 * 3600_000);
+  const online = later.find((x: any) => x.type === 'ONLINE');
+  const online2 = later.filter((x: any) => x.type === 'ONLINE')[1];
+  const clinic = later.find((x: any) => x.type === 'IN_PERSON');
+  check('availability lists online and clinic sessions with places left', online && online2 && clinic && online.left === online.maxPatients - online.booked, { online, clinic });
+  if (online && online2 && clinic) {
+    const at = (x: any) => ({ sessionId: x.id, date: x.date });
+    r = await call('POST', '/appointments', { token: P.token, body: at(online) });
+    check('online session without the video email → 400', r.status === 400, r.body);
+    r = await call('POST', '/appointments', { token: P.token, body: { ...at(online), ...email } });
+    const s1 = r.body?.data;
+    check('POST /appointments { sessionId, date } → CONFIRMED online serial', ok(r, 201) && s1.status === 'CONFIRMED' && s1.type === 'ONLINE' && s1.serial >= 1, r.body);
+    check('everyone in the session shares its start and end', s1?.startsAt === online.startsAt && s1?.endsAt === online.endsAt, { s1, online });
+    r = await call('POST', '/appointments', { token: P.token, body: { ...at(online), ...email } });
+    check('a second serial in the same session → 409 ALREADY_IN_QUEUE', r.status === 409 && r.body?.error?.code === 'ALREADY_IN_QUEUE', r.body);
+    r = await call('POST', '/appointments', { token: P.token, body: { ...at(clinic), type: 'ONLINE', ...email } });
+    check('asking for online in a clinic session → 400 SESSION_TYPE_MISMATCH', r.status === 400 && r.body?.error?.code === 'SESSION_TYPE_MISMATCH', r.body);
+    r = await call('POST', '/appointments', { token: P.token, body: at(clinic) });
+    const s2 = r.body?.data;
+    check('clinic session → CONFIRMED in-person serial', ok(r, 201) && s2.type === 'IN_PERSON' && s2.status === 'CONFIRMED' && s2.serial >= 1, r.body);
+    all = await sessionsOf();
+    check('the session shows one place fewer', all.find((x: any) => x.id === online.id && x.date === online.date)?.left === online.left - 1, all.find((x: any) => x.id === online.id));
+    r = await call('GET', `/appointments/${s1.id}`, { token: D.token });
+    check('the doctor sees the serial', r.body?.data?.serial === s1.serial, r.body?.data?.serial);
+
+    r = await call('PATCH', `/appointments/${s1.id}/reschedule`, { token: P.token, body: at(clinic) });
+    check('moving an online serial to a clinic session → 400', r.status === 400 && r.body?.error?.code === 'SESSION_TYPE_MISMATCH', r.body);
+    r = await call('PATCH', `/appointments/${s1.id}/reschedule`, { token: P.token, body: at(online2) });
+    check('moving to another online session → new serial there', ok(r) && r.body.data.startsAt === online2.startsAt && r.body.data.serial >= 1 && r.body.data.status === 'CONFIRMED', r.body);
+
+    // The doctor caps the clinic session at what it has now: it is full.
+    const capped = allDay.map((rule) =>
+      rule.type === 'IN_PERSON' && rule.weekday === new Date(`${clinic.date}T12:00:00Z`).getUTCDay() && rule.startTime === clinic.startTime
+        ? { ...rule, maxPatients: clinic.booked + 1 }
+        : rule,
     );
-    r = await call('POST', '/appointments', { token: P.token, body: { doctorId, date: day.date, ...video } });
-    check('a second serial with the same doctor that day → 409 ALREADY_IN_QUEUE', r.status === 409 && r.body?.error?.code === 'ALREADY_IN_QUEUE', r.body);
-    r = await call('GET', `/doctors/${doctorId}/availability?from=${day.date}&days=1`, { token: P.token });
-    check('one serial fewer left that day', r.body?.data?.days?.[0]?.slots?.length === left - 1, r.body?.data?.days?.[0]);
-    // Daily limit: the doctor caps the day at what is booked now, and it fills up.
-    const booked = r.body?.data?.days?.[0]?.booked;
-    check('availability counts the day\'s bookings', typeof booked === 'number' && booked >= 1, r.body?.data?.days?.[0]);
-    r = await call('PATCH', '/doctors/me', { token: D.token, body: { dailyBookingLimit: booked } });
-    check('PATCH /doctors/me dailyBookingLimit', ok(r), r.body);
-    r = await call('GET', '/doctors/me', { token: D.token });
-    check('the doctor sees their daily limit', r.body?.data?.dailyBookingLimit === booked, r.body?.data?.dailyBookingLimit);
-    r = await call('GET', `/doctors/${doctorId}/availability?from=${day.date}&days=1`, { token: P.token });
-    check('a full day shows full, with no slots', r.body?.data?.days?.[0]?.full === true && r.body.data.days[0].slots.length === 0, r.body?.data?.days?.[0]);
-    r = await call('POST', '/appointments', { token: P.token, body: { doctorId, startsAt: day.slots[1].startsAt, type: 'IN_PERSON' } });
-    check('booking on a full day → 409 DAY_FULL', r.status === 409 && r.body?.error?.code === 'DAY_FULL', r.body);
-    r = await call('PATCH', '/doctors/me', { token: D.token, body: { dailyBookingLimit: 0 } });
-    check('a daily limit below 1 → 400', r.status === 400, r.body);
-    r = await call('PATCH', '/doctors/me', { token: D.token, body: { dailyBookingLimit: 30 } });
-    check('daily limit back to 30', ok(r), r.body);
-    r = await call('POST', `/appointments/${a6}/cancel`, { token: P.token, body: {} });
-    check('patient cancels the serial', ok(r) && r.body.data.status === 'CANCELLED', r.body);
+    r = await call('PUT', '/doctors/me/availability', { token: D.token, body: { timezone: 'Asia/Dhaka', rules: capped } });
+    check('the doctor sets a session limit', ok(r) && r.body.data.rules.some((x: any) => x.maxPatients === clinic.booked + 1), r.body);
+    const full = (await sessionsOf()).find((x: any) => x.date === clinic.date && x.startTime === clinic.startTime && x.type === 'IN_PERSON');
+    check('a full session shows FULL with no places', full?.closed === 'FULL' && full.left === 0, full);
+    r = await call('POST', '/appointments', { token: P2.token, body: { sessionId: full?.id, date: clinic.date } });
+    check('booking a full session → 409 SESSION_FULL', r.status === 409 && r.body?.error?.code === 'SESSION_FULL', r.body);
+    r = await call('PUT', '/doctors/me/availability', { token: D.token, body: { timezone: 'Asia/Dhaka', rules: allDay } });
+    check('session limits back', ok(r), r.body);
+
+    for (const a of [s1, s2]) await call('POST', `/appointments/${a.id}/cancel`, { token: P.token, body: {} });
+    r = await call('POST', '/appointments', { token: P.token, body: { sessionId: online.id, date: '2020-01-01', ...email } });
+    check('a session on a past date → 400', r.status === 400, r.body);
   }
-  r = await call('POST', '/appointments', { token: P.token, body: { doctorId, date: '2020-01-01', ...video } });
-  check('a serial for a past date → 400', r.status === 400, r.body);
-  r = await call('POST', '/appointments', { token: P.token, body: { doctorId, date: '2027-01-10', type: 'IN_PERSON' } });
-  check('booking by date for an in-person visit → 400', r.status === 400, r.body);
 }
 
 // Clinic of an in-person visit
@@ -510,7 +531,8 @@ check('POST /appointments/:id/cancel (doctor)', ok(r) && r.body.data.status === 
   const c3 = await mk('Smoke Clinic Other');
   check('admin creates three clinics', c1 && c2 && c3);
   await call('PUT', `/admin/clinics/${c1}/doctors/${doctorId}`, { token: A, body: {} });
-  const book = (body: object) => call('POST', '/appointments', { token: P.token, body: { doctorId, startsAt: nextSlot(), ...body } });
+  const book = (body: { type: 'ONLINE' | 'IN_PERSON'; [k: string]: unknown }) =>
+    call('POST', '/appointments', { token: P.token, body: { doctorId, startsAt: nextSlot(body.type), ...body } });
   r = await book({ type: 'IN_PERSON' });
   const ac1 = r.body?.data?.id;
   check('in-person, doctor at one clinic, no clinicId → that clinic is saved', ok(r, 201) && r.body.data.clinic?.id === c1, r.body);

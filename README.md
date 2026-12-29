@@ -163,6 +163,20 @@ knowledge base: `GET/POST ai/sources`, `GET/PATCH ai/sources/:id`, `POST ai/sour
 
 ## Appointment scheduling
 
+**Patients book a session, not a time, and get a serial.**
+
+- Each weekly rule is a **session**: a doctor's hours on a weekday, either **at the clinic** (`type: IN_PERSON`) or **online** (`type: ONLINE`), with `maxPatients` (default 30, the doctor sets 1–100).
+  - Example: Sunday 10:00–13:00 clinic for 25 patients, Tuesday 13:00–15:00 online for 30.
+- `GET /doctors/:id/availability` lists each day's `sessions`. Each has `id`, `type`, `startsAt`/`endsAt`, `maxPatients`, `booked`, `left`, `closed` (`OVER`, `FULL`, `DOCTOR_AWAY`, `TOO_FAR` or null), and for a patient `mine`.
+- `POST /appointments { sessionId, date }` books it. Online sessions also need `videoEmail`.
+  - The session decides clinic or online. A `type` that does not match gives 400 `SESSION_TYPE_MISMATCH`.
+  - The booking is **confirmed at once** and gets the next serial. Every booking in the session shares its start and end; the doctor sees patients in serial order.
+  - A full session gives 409 `SESSION_FULL`. A second serial in the same session gives 409 `ALREADY_IN_QUEUE`. A session that is over gives 409 `SESSION_OVER`; time off gives 409 `DOCTOR_AWAY`.
+  - The count is checked inside the booking transaction with the doctor's row locked, so bookings at the same moment cannot pass the limit. Cancelled bookings do not count.
+- Every appointment has `serial`: its place in its session in booking order (cancelled ones left out).
+- `PATCH /appointments/:id/reschedule { sessionId, date }` moves to another session of the same type, at the end of its queue.
+- The older time booking below still works and also respects session type and size.
+
 - Doctors set **weekly rules** in local time (`PUT /doctors/me/availability`,
   e.g. Sunday 10:00–13:00, 15-minute slots, `Asia/Dhaka`) plus **time off**.
 - Free slots are **computed** from the rules, minus time off, active
@@ -188,19 +202,7 @@ Online appointments happen on Google Meet. **The doctor makes the meeting in the
 - **Booking** an `ONLINE` appointment requires `videoEmail`. This is the Google account the patient will join with.
   - The patient can change it until the visit is over (`PUT /appointments/:id/video/email`).
   - The doctor sees it, to know whom to let in.
-- **Daily booking limit:** each doctor takes at most `dailyBookingLimit` bookings a day, online and in-person together. The default is 30; the doctor sets 1–100 with `PATCH /doctors/me { dailyBookingLimit }`.
-  - When a day is full, booking, holding or moving an appointment onto it returns 409 `DAY_FULL`. Availability shows that day as `full` with no slots, plus `limit` and `booked`.
-  - The check runs inside the booking transaction with the doctor's row locked, so two bookings at the same moment cannot pass the limit.
-  - Cancelled appointments do not count. Completed and no-show ones do.
-- Online serials are confirmed at once, even for a doctor who confirms other bookings by hand.
-- **Online visits are booked by date, not by time:** `POST /appointments { doctorId, date: "YYYY-MM-DD", type: "ONLINE", videoEmail }`.
-  - The patient gets the day's next serial. The reply includes `serial: { serial, total, nowServing, ahead }`.
-  - Behind the scenes the serial takes the first free slot of the doctor's hours that day, so online serials and in-person bookings never overlap.
-  - `GET /doctors/:id/availability` gives each day's `sessions` (the doctor's hours). For an online visit, `slots.length` is the number of serials left.
-  - Refused with 409 `NO_SESSION_ON_DAY` (the doctor does not work that day), `DAY_FULL` (no serials left) or `ALREADY_IN_QUEUE` (one serial per patient, doctor and day). A past date gives 400.
-  - To move to another day: `PATCH /appointments/:id/reschedule { date }`. The patient joins the end of that day's queue.
-  - Booking an online visit at a set time (`startsAt` or a held `slotId`) still works, for older clients.
-- **Online visits run as a queue.** Patients are numbered in booking order for that doctor and day. Cancelled ones are left out.
+- **Online visits run as a queue.** Patients book an online session and are numbered in booking order (see Appointment scheduling). Cancelled ones are left out.
   - The doctor sees them one by one and sends each the link when it is their turn.
   - Waiting patients see their serial, who is being seen now, and how many are ahead. They see numbers only, never names.
   - An online consultation can therefore start any time on the day of the visit, not only 15 minutes before.

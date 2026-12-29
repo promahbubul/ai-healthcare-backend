@@ -17,6 +17,15 @@ const ruleSchema = z
     startTime: hhmm,
     endTime: hhmm,
     slotMinutes: z.number().int().min(5).max(120).default(15),
+    /** IN_PERSON = at the clinic, ONLINE = video. Patients booking this session get this type. */
+    type: z.enum(['IN_PERSON', 'ONLINE']).default('IN_PERSON'),
+    /** Most patients this session takes, e.g. 30 or 25. */
+    maxPatients: z
+      .number()
+      .int()
+      .min(SchedulingPolicy.SESSION_MAX_PATIENTS_MIN)
+      .max(SchedulingPolicy.SESSION_MAX_PATIENTS_MAX)
+      .default(SchedulingPolicy.SESSION_MAX_PATIENTS),
   })
   .strict();
 

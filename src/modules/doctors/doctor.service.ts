@@ -116,7 +116,6 @@ export async function getMyDoctorProfile(userId: string) {
     registrationNumber: profile.registrationNumber,
     verificationStatus: profile.verificationStatus,
     autoConfirmBookings: profile.autoConfirmBookings,
-    dailyBookingLimit: profile.dailyBookingLimit,
     latestVerification,
   };
 }
@@ -187,7 +186,6 @@ export async function updateMyDoctorProfile(userId: string, input: UpdateDoctorI
         ...(input.consultationFee !== undefined ? { consultationFee: input.consultationFee } : {}),
         ...(input.languages !== undefined ? { languages: input.languages.join(',') } : {}),
         ...(input.autoConfirmBookings !== undefined ? { autoConfirmBookings: input.autoConfirmBookings } : {}),
-        ...(input.dailyBookingLimit !== undefined ? { dailyBookingLimit: input.dailyBookingLimit } : {}),
       },
     });
     if (specialtyIds) await replaceSpecialties(tx, profile.id, specialtyIds);

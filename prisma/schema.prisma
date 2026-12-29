@@ -470,8 +470,6 @@ model DoctorProfile {
   verificationStatus  DoctorVerificationStatus @default(NOT_SUBMITTED)
   /// When false, new bookings start as REQUESTED and the doctor must confirm.
   autoConfirmBookings Boolean                  @default(true)
-  /// Most appointments (online and in-person together) the doctor takes on one day.
-  dailyBookingLimit   Int                      @default(30) @db.SmallInt
   createdAt           DateTime                 @default(now())
   updatedAt           DateTime                 @updatedAt
 
@@ -551,6 +549,10 @@ model DoctorAvailability {
   endTime     String @db.VarChar(5)
   timezone    String @default("Asia/Dhaka") @db.VarChar(64)
   slotMinutes Int    @default(15) @db.SmallInt
+  /// What patients who book this session get: a clinic visit or an online one.
+  type        AppointmentType @default(IN_PERSON)
+  /// Most patients one session takes (serials 1..maxPatients).
+  maxPatients Int    @default(30) @db.SmallInt
 
   doctor DoctorProfile @relation(fields: [doctorId], references: [id], onDelete: Cascade)
 

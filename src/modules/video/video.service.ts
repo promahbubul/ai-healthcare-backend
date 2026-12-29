@@ -3,7 +3,6 @@ import { prisma } from '../../database/prisma.js';
 import type { AuthContext } from '../../types/express.js';
 import { recordAudit } from '../audit-logs/audit-log.service.js';
 import { notify } from '../notifications/notification.service.js';
-import { addDays, localDateOf, zonedTimeToUtc } from '../../common/utils/time.js';
 import {
   callOpensAt,
   doctorJoinDenial,
@@ -54,17 +53,11 @@ const raise = (d: Denial | null) => {
   if (d) throw new AppError(d.statusCode, d.code, d.message);
 };
 
-/** The doctor's online visits on this visit's day, in booking order. */
+/** The online visits of this visit's session (same doctor and start), in booking order: serials 1, 2, … */
 async function dayQueue(row: Row) {
-  const day = localDateOf(row.startsAt, row.timezone);
   const rows = await prisma.appointment.findMany({
-    where: {
-      doctorId: row.doctorId,
-      type: 'ONLINE',
-      status: { not: 'CANCELLED' },
-      startsAt: { gte: zonedTimeToUtc(day, '00:00', row.timezone), lt: zonedTimeToUtc(addDays(day, 1), '00:00', row.timezone) },
-    },
-    orderBy: [{ startsAt: 'asc' }, { createdAt: 'asc' }],
+    where: { doctorId: row.doctorId, type: 'ONLINE', status: { not: 'CANCELLED' }, startsAt: row.startsAt },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     select: {
       id: true,
       status: true,
@@ -113,13 +106,6 @@ function doctorExtras(row: Row, queue: Awaited<ReturnType<typeof dayQueue>>) {
     /** the link sent most recently today, to send the next patient into the same meeting */
     lastLink: latest?.joinUrl ?? null,
   };
-}
-
-/** An online visit's place in its day's queue (for the booking reply), or null. */
-export async function serialOf(appointmentId: string) {
-  const row = await prisma.appointment.findUnique({ where: { id: appointmentId }, select });
-  if (!row || row.type !== 'ONLINE') return null;
-  return queuePosition(await dayQueue(row), row.id);
 }
 
 export async function getVideo(auth: AuthContext, id: string) {
