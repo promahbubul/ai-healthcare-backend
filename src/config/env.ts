@@ -70,14 +70,13 @@ const envSchema = z.object({
   DOWNLOAD_URL_TTL_SECONDS: z.coerce.number().int().min(30).max(3600).default(300),
 
   // ── Video visits (Google Meet) ──
-  /** google_meet: real meetings through the clinic's Google Workspace; fake: made-up links (dev/tests). */
+  /** google_meet: real meetings on the clinic's Google account; fake: made-up links (dev/tests). */
   VIDEO_PROVIDER: z.enum(['fake', 'google_meet']).default('fake'),
-  /** Service account with domain-wide delegation for the Calendar and Meet scopes. */
-  GOOGLE_SERVICE_ACCOUNT_EMAIL: z.preprocess((v) => (v === '' ? undefined : v), z.email().optional()),
-  /** Its private key (PEM). "\n" escapes are accepted, as in a one-line .env value. */
-  GOOGLE_SERVICE_ACCOUNT_KEY: z.preprocess((v) => (v === '' ? undefined : v), z.string().optional()),
-  /** Workspace user the meetings are created as (their calendar holds the events). */
-  GOOGLE_MEET_ORGANIZER: z.preprocess((v) => (v === '' ? undefined : v), z.email().optional()),
+  /** OAuth client (Google Cloud, type "Desktop app") the clinic's Google account allowed once. */
+  GOOGLE_OAUTH_CLIENT_ID: z.preprocess((v) => (v === '' ? undefined : v), z.string().optional()),
+  GOOGLE_OAUTH_CLIENT_SECRET: z.preprocess((v) => (v === '' ? undefined : v), z.string().optional()),
+  /** From `npm run google:connect`. A free Gmail works; meetings are created on its calendar. */
+  GOOGLE_OAUTH_REFRESH_TOKEN: z.preprocess((v) => (v === '' ? undefined : v), z.string().optional()),
 
   /** "none" means content checks only. Plug in an antivirus before launch. */
   MALWARE_SCANNER: z.enum(['none']).default('none'),
@@ -115,7 +114,7 @@ const envSchema = z.object({
     }
   }
   if (e.VIDEO_PROVIDER === 'google_meet') {
-    for (const key of ['GOOGLE_SERVICE_ACCOUNT_EMAIL', 'GOOGLE_SERVICE_ACCOUNT_KEY', 'GOOGLE_MEET_ORGANIZER'] as const) {
+    for (const key of ['GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET', 'GOOGLE_OAUTH_REFRESH_TOKEN'] as const) {
       if (!e[key]) ctx.addIssue({ code: 'custom', path: [key], message: `${key} is required when VIDEO_PROVIDER=google_meet` });
     }
   }

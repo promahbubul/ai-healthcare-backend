@@ -15,6 +15,7 @@
     "prisma:deploy": "prisma migrate deploy",
     "prisma:studio": "prisma studio",
     "db:seed": "tsx prisma/seed.ts",
+    "google:connect": "tsx scripts/google-connect.ts",
     "postinstall": "prisma generate"
   },
   "keywords": [],

@@ -646,10 +646,10 @@ model VideoMeeting {
   doctorEmail      String?   @db.VarChar(254)
   /// google_meet or fake
   provider         String?   @db.VarChar(20)
-  /// Calendar event that carries the Meet (organizer: the clinic's Workspace account).
+  /// Calendar event that carries the Meet (organizer: the clinic's Google account).
   externalEventId  String?   @db.VarChar(255)
   joinUrl          String?   @db.VarChar(255)
-  /// false when the Meet could not be set to "invited only" (see logs).
+  /// Only the invited guests can get in (always true with Google Meet).
   restricted       Boolean   @default(false)
   createdAt        DateTime  @default(now())
   meetingCreatedAt DateTime?

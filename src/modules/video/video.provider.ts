@@ -1,13 +1,15 @@
-import { createSign, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { AppError } from '../../common/errors/app-error.js';
 import { logger } from '../../common/logger/logger.js';
 import { env } from '../../config/env.js';
+import { TOKEN_URL } from './google.constants.js';
 
 /**
  * Where online visits happen. Google Meet meetings are created as Calendar events
- * on the clinic's Workspace account (GOOGLE_MEET_ORGANIZER), with the doctor and
- * the patient as the only guests, and the Meet set to "only invitees join
- * without knocking". Nobody in the call is the host, so a knock is never answered.
+ * on the clinic's Google account (a free Gmail works), with the doctor and the
+ * patient as the only guests. Only invitees join without knocking; anyone else
+ * must be let in by the meeting's owner, the clinic account, which is never in
+ * the call. So nobody else gets in.
  */
 export interface MeetingInput {
   /** Idempotency key for the conference request. */
@@ -21,7 +23,7 @@ export interface MeetingInput {
 export interface CreatedMeeting {
   eventId: string;
   joinUrl: string;
-  /** true when access was set to invitees only */
+  /** only the invited guests can get in */
   restricted: boolean;
 }
 
@@ -50,47 +52,33 @@ export const fakeVideoProvider: VideoProvider = {
 
 // ─────────────────────────── Google ───────────────────────────
 
-const SCOPES = [
-  'https://www.googleapis.com/auth/calendar.events',
-  // Change the access type of Meets created through Calendar.
-  'https://www.googleapis.com/auth/meetings.space.settings',
-];
-const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const CALENDAR = 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
-const MEET = 'https://meet.googleapis.com/v2';
 const TIMEOUT_MS = 15_000;
-
-const b64url = (s: string | Buffer) => Buffer.from(s).toString('base64url');
 
 let cachedToken: { value: string; expiresAt: number } | null = null;
 
-/** Service-account JWT grant, acting as the organizer (domain-wide delegation). */
+/** Access token from the refresh token the clinic account granted once (npm run google:connect). */
 async function accessToken(): Promise<string> {
   if (cachedToken && cachedToken.expiresAt > Date.now() + 60_000) return cachedToken.value;
-  const now = Math.floor(Date.now() / 1000);
-  const header = b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
-  const claims = b64url(
-    JSON.stringify({
-      iss: env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
-      sub: env.GOOGLE_MEET_ORGANIZER,
-      scope: SCOPES.join(' '),
-      aud: TOKEN_URL,
-      iat: now,
-      exp: now + 3600,
-    }),
-  );
-  const key = env.GOOGLE_SERVICE_ACCOUNT_KEY!.replace(/\\n/g, '\n');
-  const signature = createSign('RSA-SHA256').update(`${header}.${claims}`).sign(key).toString('base64url');
-
   const res = await fetch(TOKEN_URL, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: `${header}.${claims}.${signature}` }),
+    body: new URLSearchParams({
+      grant_type: 'refresh_token',
+      client_id: env.GOOGLE_OAUTH_CLIENT_ID!,
+      client_secret: env.GOOGLE_OAUTH_CLIENT_SECRET!,
+      refresh_token: env.GOOGLE_OAUTH_REFRESH_TOKEN!,
+    }),
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   const json = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; error?: string };
   if (!res.ok || !json.access_token) {
-    logger.error({ status: res.status, error: json.error }, 'Google token request failed');
+    logger.error(
+      { status: res.status, error: json.error },
+      json.error === 'invalid_grant'
+        ? 'GOOGLE_OAUTH_REFRESH_TOKEN no longer works (revoked, password changed, or the OAuth app is in Testing). Run npm run google:connect again.'
+        : 'Google token request failed',
+    );
     throw unavailable();
   }
   cachedToken = { value: json.access_token, expiresAt: Date.now() + (json.expires_in ?? 3600) * 1000 };
@@ -124,19 +112,6 @@ type CalendarEvent = {
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Only invitees join without knocking (Meet REST API). Best effort: false if it failed. */
-async function restrictToInvitees(meetingCode: string) {
-  try {
-    const space = await google<{ name: string }>('GET', `${MEET}/spaces/${encodeURIComponent(meetingCode)}`);
-    if (!space?.name) return false;
-    await google('PATCH', `${MEET}/${space.name}?updateMask=config.accessType`, { config: { accessType: 'RESTRICTED' } });
-    return true;
-  } catch {
-    logger.warn('Could not set the Meet to invitees only; the Workspace default access applies');
-    return false;
-  }
-}
-
 export const googleMeetProvider: VideoProvider = {
   name: 'google_meet',
 
@@ -165,9 +140,8 @@ export const googleMeetProvider: VideoProvider = {
       if (event?.id) await this.remove(event.id).catch(() => undefined);
       throw unavailable();
     }
-    const code = event.conferenceData?.conferenceId ?? new URL(event.hangoutLink).pathname.slice(1);
-    const restricted = await restrictToInvitees(code);
-    return { eventId: event.id, joinUrl: event.hangoutLink, restricted };
+    // Guests are the only invitees; the owner (clinic account) is never there to let anyone else in.
+    return { eventId: event.id, joinUrl: event.hangoutLink, restricted: true };
   },
 
   async setAttendees(eventId, attendees) {

@@ -1,5 +1,5 @@
 import request from 'supertest';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.js';
 import { bookAppointmentSchema } from '../src/modules/appointments/appointment.schema.js';
 import { fakeVideoProvider } from '../src/modules/video/video.provider.js';
@@ -77,5 +77,61 @@ describe('video routes', () => {
   it('are never cached', async () => {
     const res = await request(app).get(`/api/v1/appointments/${ID}/video`);
     expect(res.headers['cache-control']).toContain('no-store');
+  });
+});
+
+describe('Google Meet provider (fetch stubbed)', () => {
+  it('creates a private event with only the two guests, and waits for the Meet link', async () => {
+    const { googleMeetProvider } = await import('../src/modules/video/video.provider.js');
+    const calls: { url: string; method: string; body: unknown }[] = [];
+    let polls = 0;
+    const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    const fake = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      calls.push({ url, method, body: typeof init?.body === 'string' ? JSON.parse(init.body) : String(init?.body ?? '') });
+      if (url.includes('oauth2.googleapis.com/token')) return json(200, { access_token: 'at', expires_in: 3600 });
+      if (method === 'POST') return json(200, { id: 'ev1' }); // Meet still being created
+      polls++;
+      return json(200, { id: 'ev1', hangoutLink: 'https://meet.google.com/abc-defg-hij' });
+    });
+    vi.stubGlobal('fetch', fake);
+    try {
+      const m = await googleMeetProvider.createMeeting({
+        requestId: 'r1',
+        startsAt,
+        endsAt: minutes(15),
+        timezone: 'Asia/Dhaka',
+        attendees: ['doctor@gmail.com', 'patient@gmail.com'],
+      });
+      expect(m).toEqual({ eventId: 'ev1', joinUrl: 'https://meet.google.com/abc-defg-hij', restricted: true });
+      expect(polls).toBe(1);
+
+      const tokenCall = calls[0]!;
+      expect(String(tokenCall.body)).toContain('grant_type=refresh_token');
+      const create = calls.find((c) => c.method === 'POST' && c.url.includes('/calendar/v3/'))!;
+      expect(create.url).toContain('conferenceDataVersion=1');
+      expect(create.url).toContain('sendUpdates=all');
+      const body = create.body as Record<string, unknown>;
+      expect(body.attendees).toEqual([{ email: 'doctor@gmail.com' }, { email: 'patient@gmail.com' }]);
+      expect(body).toMatchObject({ guestsCanInviteOthers: false, guestsCanSeeOtherGuests: false, guestsCanModify: false, visibility: 'private' });
+      expect(JSON.stringify(body)).not.toMatch(/patient name|reason/i);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('treats an already-deleted event as removed', async () => {
+    const { googleMeetProvider } = await import('../src/modules/video/video.provider.js');
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) =>
+      String(input).includes('/token')
+        ? new Response(JSON.stringify({ access_token: 'at', expires_in: 3600 }), { status: 200 })
+        : new Response(null, { status: 410 }),
+    ));
+    try {
+      await expect(googleMeetProvider.remove('gone')).resolves.toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
