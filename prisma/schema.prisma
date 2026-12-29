@@ -281,6 +281,8 @@ model User {
   mfaLastUsedStep     Int?
   /// Set when an admin made the account with a temporary password; cleared once the user picks their own.
   mustChangePassword  Boolean    @default(false)
+  /// Set when an admin made the account: the user has not accepted the terms yet. Cleared at /auth/accept-terms.
+  mustAcceptTerms     Boolean    @default(false)
   createdAt           DateTime   @default(now())
   updatedAt           DateTime   @updatedAt
 

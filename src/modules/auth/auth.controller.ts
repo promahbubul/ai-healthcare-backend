@@ -7,6 +7,7 @@ import { requireAuth } from '../../middlewares/authenticate.js';
 import * as authService from './auth.service.js';
 import * as mfaService from './mfa.service.js';
 import {
+  acceptTermsSchema,
   changePasswordSchema,
   forgotPasswordSchema,
   loginSchema,
@@ -73,8 +74,8 @@ export async function login(req: Request, res: Response) {
     res.json({ success: true, data: { mfaRequired: true, mfaToken: result.mfaToken, expiresIn: result.expiresIn } });
     return;
   }
-  // mustChangePassword: an admin made this account; the app asks for a new password first
-  sendTokens(res, { ...result.tokens, mustChangePassword: result.mustChangePassword });
+  // an admin made this account: the app asks for a new password, then the terms, first
+  sendTokens(res, { ...result.tokens, mustChangePassword: result.mustChangePassword, mustAcceptTerms: result.mustAcceptTerms });
 }
 
 export async function refresh(req: Request, res: Response) {
@@ -180,4 +181,10 @@ export async function mfaRegenerate(req: Request, res: Response) {
   const body = parse(mfaRegenerateSchema, req.body);
   res.setHeader('Cache-Control', 'no-store');
   res.json({ success: true, data: await mfaService.regenerateRecoveryCodes(auth.userId, body.code, req.ip) });
+}
+
+export async function acceptTerms(req: Request, res: Response) {
+  const auth = requireAuth(req);
+  const body = parse(acceptTermsSchema, req.body);
+  res.json({ success: true, data: await authService.acceptTerms(auth.userId, body.acceptedTermsVersion, ctx(req)) });
 }

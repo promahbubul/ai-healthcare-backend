@@ -344,7 +344,7 @@ check('POST /admin/doctors/:id/verify (approve)', ok(r), r.body);
       languages: ['BN'],
     },
   });
-  check('POST /admin/doctors', ok(r, 201) && r.body.data.mustChangePassword === true, r.body);
+  check('POST /admin/doctors', ok(r, 201) && r.body.data.mustChangePassword === true && r.body.data.mustAcceptTerms === true, r.body);
   const walkInId = r.body?.data?.doctorId;
   r = await call('POST', '/admin/doctors', { token: D.token, body: {} });
   check('a doctor cannot add doctors → 403', r.status === 403, r.body);
@@ -361,7 +361,7 @@ check('POST /admin/doctors/:id/verify (approve)', ok(r), r.body);
 
   // first login: a new password before anything else
   r = await call('POST', '/auth/login', { body: { identifier: phone2, password: tempPassword } });
-  check('walk-in doctor logs in, told to change password', ok(r) && r.body.data.mustChangePassword === true, r.body);
+  check('walk-in doctor logs in, told to change password and accept terms', ok(r) && r.body.data.mustChangePassword === true && r.body.data.mustAcceptTerms === true, r.body);
   const W = r.body?.data?.accessToken;
   r = await call('GET', '/doctors/me', { token: W });
   check('anything else first → 403 PASSWORD_CHANGE_REQUIRED', r.status === 403 && r.body.error.code === 'PASSWORD_CHANGE_REQUIRED', r.body);
@@ -369,6 +369,15 @@ check('POST /admin/doctors/:id/verify (approve)', ok(r), r.body);
   check('GET /auth/me still works and says so', ok(r) && r.body.data.mustChangePassword === true, r.body);
   r = await call('POST', '/auth/change-password', { token: W, body: { currentPassword: tempPassword, newPassword: 'Own-pass-2026' } });
   check('doctor picks their own password', ok(r), r.body);
+  r = await call('GET', '/doctors/me', { token: W });
+  check('then the terms: 403 TERMS_ACCEPTANCE_REQUIRED', r.status === 403 && r.body.error.code === 'TERMS_ACCEPTANCE_REQUIRED', r.body);
+  r = await call('GET', '/auth/me', { token: W });
+  check('/auth/me says which terms to accept', ok(r) && r.body.data.mustAcceptTerms === true && typeof r.body.data.termsVersion === 'string', r.body);
+  const termsVersion = r.body?.data?.termsVersion;
+  r = await call('POST', '/auth/accept-terms', { token: W, body: { acceptedTermsVersion: 'old-v0' } });
+  check('an old terms version → 409 TERMS_OUTDATED', r.status === 409 && r.body.error.code === 'TERMS_OUTDATED', r.body);
+  r = await call('POST', '/auth/accept-terms', { token: W, body: { acceptedTermsVersion: termsVersion } });
+  check('doctor accepts the terms', ok(r) && r.body.data.mustAcceptTerms === false, r.body);
   r = await call('GET', '/doctors/me', { token: W });
   check('then the app opens: application pending', ok(r) && r.body.data.verificationStatus === 'PENDING' && r.body.data.latestVerification.missingDocuments.length === 4, r.body);
 

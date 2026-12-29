@@ -18,6 +18,7 @@ authRouter.get('/me', authenticate, controller.me);
 authRouter.post('/logout', authenticate, controller.logout);
 authRouter.post('/logout-all', authenticate, controller.logoutAll);
 authRouter.post('/change-password', authenticate, controller.changePassword);
+authRouter.post('/accept-terms', authenticate, controller.acceptTerms);
 authRouter.get('/sessions', authenticate, controller.listSessions);
 authRouter.delete('/sessions/:id', authenticate, controller.revokeSession);
 

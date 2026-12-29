@@ -212,6 +212,7 @@ export async function createDoctor(adminId: string, input: CreateDoctorInput, ip
         passwordHash,
         status: 'ACTIVE',
         mustChangePassword: true,
+        mustAcceptTerms: true,
         roles: { create: { role: 'DOCTOR' } },
         doctorProfile: {
           create: {
@@ -242,7 +243,7 @@ export async function createDoctor(adminId: string, input: CreateDoctorInput, ip
       { actorId: adminId, action: 'ADMIN_DOCTOR_CREATED', resourceType: 'doctor_profile', resourceId: doctorId, ip, metadata: { userId: user.id, verificationId: verification.id } },
       tx,
     );
-    return { userId: user.id, doctorId, verificationId: verification.id, verificationStatus: 'PENDING' as const, mustChangePassword: true };
+    return { userId: user.id, doctorId, verificationId: verification.id, verificationStatus: 'PENDING' as const, mustChangePassword: true, mustAcceptTerms: true };
   });
 }
 

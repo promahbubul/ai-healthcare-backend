@@ -51,6 +51,10 @@ export const resetPasswordSchema = z.object({
   newPassword: passwordSchema,
 });
 
+export const acceptTermsSchema = z.object({
+  acceptedTermsVersion: z.string().trim().min(1).max(20),
+});
+
 export const changePasswordSchema = z.object({
   currentPassword: z.string().min(1).max(128),
   newPassword: passwordSchema,

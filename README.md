@@ -98,7 +98,7 @@ test emails in the collection variables; tokens and ids are saved automatically 
 
 **Auth** `/api/v1/auth`: `POST register`, `verify-otp`, `resend-otp`, `login`,
 `refresh`, `forgot-password`, `reset-password`; authenticated: `GET me`,
-`POST logout`, `logout-all`, `change-password`, `GET sessions`, `DELETE sessions/:id`;
+`POST logout`, `logout-all`, `change-password`, `accept-terms`, `GET sessions`, `DELETE sessions/:id`;
 two-factor: `POST mfa/verify` (second login step); authenticated: `GET mfa/status`,
 `POST mfa/setup`, `mfa/enable`, `mfa/disable`, `mfa/recovery-codes`
 
@@ -182,8 +182,11 @@ Two ways in, one review:
 - **An admin adds them in person**: `POST /admin/doctors` with the doctor's phone and a
   temporary password. The account is active but `mustChangePassword` is set: until the
   doctor changes it (`POST /auth/change-password`), every endpoint except `/auth/me`,
-  `/auth/change-password` and logout answers `403 PASSWORD_CHANGE_REQUIRED`. The admin
-  uploads the papers they were shown through `/admin/doctors/:id/documents/:kind`.
+  `/auth/change-password` and logout answers `403 PASSWORD_CHANGE_REQUIRED`. Next, since
+  the doctor never saw the terms, `mustAcceptTerms` keeps everything else closed with
+  `403 TERMS_ACCEPTANCE_REQUIRED` until they `POST /auth/accept-terms` with the current
+  version (`termsVersion` in `GET /auth/me`; an older one is `409 TERMS_OUTDATED`). The
+  acceptance is audited as `AUTH_TERMS_ACCEPTED`. The admin uploads the papers they were shown through `/admin/doctors/:id/documents/:kind`.
 
 Either way the application is `PENDING` and `POST /admin/doctors/:id/verify` will not approve
 it (`409 DOCUMENTS_MISSING`) until these papers are uploaded and passed the file check:
