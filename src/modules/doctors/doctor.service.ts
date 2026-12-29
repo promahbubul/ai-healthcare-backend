@@ -7,7 +7,7 @@ import { recordAudit } from '../audit-logs/audit-log.service.js';
 import type { ApplyInput, UpdateDoctorInput, listDoctorsQuery } from './doctor.schema.js';
 
 /** Fields that are safe to show to any user. No email or phone. */
-const publicDoctorSelect = {
+export const publicDoctorSelect = {
   id: true,
   bio: true,
   experienceYears: true,
@@ -24,9 +24,9 @@ const publicDoctorSelect = {
   },
 } satisfies Prisma.DoctorProfileSelect;
 
-type PublicDoctorRow = Prisma.DoctorProfileGetPayload<{ select: typeof publicDoctorSelect }>;
+export type PublicDoctorRow = Prisma.DoctorProfileGetPayload<{ select: typeof publicDoctorSelect }>;
 
-function toPublicDoctor(row: PublicDoctorRow) {
+export function toPublicDoctor(row: PublicDoctorRow) {
   return {
     id: row.id,
     fullName: row.user.fullName,
@@ -41,7 +41,7 @@ function toPublicDoctor(row: PublicDoctorRow) {
   };
 }
 
-const listableWhere: Prisma.DoctorProfileWhereInput = {
+export const listableWhere: Prisma.DoctorProfileWhereInput = {
   verificationStatus: 'APPROVED',
   user: { status: 'ACTIVE' },
 };
@@ -108,7 +108,7 @@ export async function getMyDoctorProfile(userId: string) {
     prisma.doctorVerification.findFirst({
       where: { doctorId: profile.id },
       orderBy: { createdAt: 'desc' },
-      select: { status: true, reviewNotes: true, reviewedAt: true, createdAt: true },
+      select: { status: true, reviewNotes: true, reviewedAt: true, createdAt: true, documentStatus: true, documentMimeType: true, documentUploadedAt: true },
     }),
   ]);
   return {

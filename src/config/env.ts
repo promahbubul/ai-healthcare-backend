@@ -83,6 +83,8 @@ const envSchema = z.object({
   AI_MODEL: z.preprocess((v) => (v === '' ? undefined : v), z.string().trim().min(1).default('claude-opus-5-5')),
   AI_EFFORT: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).default('medium'),
   AI_MESSAGES_PER_HOUR: z.coerce.number().int().positive().default(30),
+  /** Care-tool calls (triage, medicine check, intake...) per user per hour. Separate from chat messages. */
+  AI_TOOL_CALLS_PER_HOUR: z.coerce.number().int().positive().default(30),
   /** Share (0..1) of a question's terms a passage must contain to count as evidence. */
   AI_MIN_TERM_COVERAGE: z.coerce.number().min(0).max(1).default(0.5),
 

@@ -165,9 +165,14 @@ const normaliseForMatch = (s: string) => s.normalize('NFC').replace(/[\s\u00A0]+
  * to. A quote the model invented, or attached to the wrong passage, is dropped.
  */
 export function verifyCitations(reply: ModelReply, passages: RetrievedPassage[]): StoredCitation[] {
+  return verifyQuotes(reply.citations, passages);
+}
+
+/** Same check for any list of { sourceIndex, quote } pairs. Used by the care tools. */
+export function verifyQuotes(citations: ModelReply['citations'], passages: RetrievedPassage[]): StoredCitation[] {
   const seen = new Set<string>();
   const out: StoredCitation[] = [];
-  for (const c of reply.citations) {
+  for (const c of citations) {
     const passage = passages[c.sourceIndex - 1];
     const quote = c.quote.trim();
     if (!passage || quote.length < MIN_QUOTE_CHARS) continue;

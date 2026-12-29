@@ -110,7 +110,7 @@ function toView(row: AppointmentRow, actor: Actor) {
 
 // ─────────────────────────── Access ───────────────────────────
 
-async function loadForActor(auth: AuthContext, id: string) {
+export async function loadForActor(auth: AuthContext, id: string) {
   const row = await prisma.appointment.findUnique({ where: { id }, include: appointmentInclude });
   // 404 rather than 403 so ids of other people's appointments reveal nothing.
   if (!row) throw AppError.notFound('Appointment');
