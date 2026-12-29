@@ -488,7 +488,7 @@ const adminPaymentSelect = {
       status: true,
       startsAt: true,
       doctor: { select: { id: true, user: { select: { fullName: true } } } },
-      patient: { select: { id: true, user: { select: { fullName: true } } } },
+      patient: { select: { id: true } },
     },
   },
 } satisfies Prisma.PaymentSelect;
@@ -524,7 +524,8 @@ function toAdminView(p: AdminPaymentRow) {
       status: p.appointment.status,
       startsAt: p.appointment.startsAt,
       doctor: { id: p.appointment.doctor.id, fullName: p.appointment.doctor.user.fullName },
-      patient: { id: p.appointment.patient.id, fullName: p.appointment.patient.user.fullName },
+      // admin screens show patients by a masked label, never their name
+      patient: { id: p.appointment.patient.id, label: `Patient #${p.appointment.patient.id.slice(0, 4).toUpperCase()}` },
     },
   };
 }
