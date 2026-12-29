@@ -2,7 +2,7 @@
  * Runs the end-to-end API test: `npm run test:integration`.
  *
  * 1. Starts the API on INTEGRATION_PORT (default 5055) against TEST_DATABASE_URL.
- * 2. Runs api.integration.ts against it.
+ * 2. Runs api.integration.ts, then new-apis.integration.ts, against it.
  * 3. Stops the server.
  * 4. Starts a second server on the next port with the fake payment gateway and
  *    runs payments.integration.ts (paid online visits, refunds, commission).
@@ -46,6 +46,9 @@ const env: NodeJS.ProcessEnv = {
   API_RATE_LIMIT_MAX: '100000',
   INTEGRATION_BASE_URL: baseUrl,
   INTEGRATION_SERVER_LOG: logFile,
+  // never the developer's own gateway or public URL (e.g. an emulator address in .env)
+  PAYMENT_PROVIDER: 'off',
+  PUBLIC_API_URL: baseUrl,
 };
 delete env.MFA_REQUIRED_ROLES; // default: ADMIN must use MFA
 delete env.AI_MESSAGES_PER_HOUR;
@@ -99,7 +102,11 @@ const runTest = async (file: string, testEnv: NodeJS.ProcessEnv) => {
   return new Promise<number>((resolve) => test.on('exit', (c) => resolve(c ?? 1)));
 };
 
-const code = await runTest('tests/integration/api.integration.ts', env);
+const mainCode = await runTest('tests/integration/api.integration.ts', env);
+// The APIs added for the app and dashboard integration (family, catalog, incidents, templates, roles…).
+console.log('\n── App and dashboard integration APIs ──');
+const newCode = await runTest('tests/integration/new-apis.integration.ts', env);
+const code = mainCode || newCode;
 stop(server);
 console.log(`Server log: ${logFile}`);
 

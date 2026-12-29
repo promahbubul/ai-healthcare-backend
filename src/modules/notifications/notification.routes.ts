@@ -68,3 +68,9 @@ notificationRouter.post('/:id/read', async (req: Request, res: Response) => {
   await service.markRead(requireAuth(req).userId, id);
   res.json({ success: true });
 });
+
+notificationRouter.delete('/:id', async (req: Request, res: Response) => {
+  const { id } = parse(uuidParam, req.params);
+  await service.removeNotification(requireAuth(req).userId, id);
+  res.status(204).end();
+});

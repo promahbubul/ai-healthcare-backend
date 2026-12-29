@@ -318,6 +318,11 @@ model User {
   metricsRecorded       HealthMetric[]           @relation("MetricRecorder")
   auditLogs             AuditLog[]
   reviewsModerated      DoctorReview[]           @relation("ReviewModerator")
+  aiIncidentsReported   AiIncident[]             @relation("AiIncidentReporter")
+  aiIncidentsResolved   AiIncident[]             @relation("AiIncidentResolver")
+  templatesUpdated      NotificationTemplate[]
+  settingsUpdated       SystemSetting[]
+  rolePermissionsSet    RolePermission[]
 
   @@map("users")
 }
@@ -429,21 +434,25 @@ model VerificationDocument {
 // ─────────────────────────── Patient ────────────────────────────
 
 model PatientProfile {
-  id                    String    @id @default(uuid()) @db.Char(36)
-  userId                String    @unique @db.Char(36)
-  dateOfBirth           DateTime? @db.Date
-  sex                   String?   @db.VarChar(30)
-  preferredLanguage     Language  @default(EN)
-  addressLine           String?   @db.VarChar(255)
-  city                  String?   @db.VarChar(100)
-  country               String?   @db.VarChar(2)
-  emergencyContactName  String?   @db.VarChar(150)
-  emergencyContactPhone String?   @db.VarChar(20)
+  id                       String    @id @default(uuid()) @db.Char(36)
+  userId                   String    @unique @db.Char(36)
+  dateOfBirth              DateTime? @db.Date
+  sex                      String?   @db.VarChar(30)
+  preferredLanguage        Language  @default(EN)
+  addressLine              String?   @db.VarChar(255)
+  city                     String?   @db.VarChar(100)
+  country                  String?   @db.VarChar(2)
+  emergencyContactName     String?   @db.VarChar(150)
+  emergencyContactPhone    String?   @db.VarChar(20)
+  /// e.g. "Wife", "Son"
+  emergencyContactRelation String?   @db.VarChar(50)
+  /// Patient-provided height, used for BMI.
+  heightCm                 Int?      @db.SmallInt
   /// Patient-provided; treat as unverified unless bloodGroupVerified is true.
-  bloodGroup            String?   @db.VarChar(5)
-  bloodGroupVerified    Boolean   @default(false)
-  createdAt             DateTime  @default(now())
-  updatedAt             DateTime  @updatedAt
+  bloodGroup               String?   @db.VarChar(5)
+  bloodGroupVerified       Boolean   @default(false)
+  createdAt                DateTime  @default(now())
+  updatedAt                DateTime  @updatedAt
 
   user                User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
   conditions          PatientCondition[]
@@ -458,6 +467,7 @@ model PatientProfile {
   aiConversations     AiConversation[]
   intakes             PreConsultationIntake[]
   reviews             DoctorReview[]
+  familyMembers       FamilyMember[]
 
   @@map("patient_profiles")
 }
@@ -535,6 +545,8 @@ model DoctorProfile {
   bio                 String?                  @db.Text
   experienceYears     Int?
   consultationFee     Decimal?                 @db.Decimal(10, 2)
+  /// Fee for an online (video) visit; null means the same as consultationFee.
+  onlineFee           Decimal?                 @db.Decimal(10, 2)
   currency            String                   @default("BDT") @db.VarChar(3)
   languages           String?                  @db.VarChar(100)
   verificationStatus  DoctorVerificationStatus @default(NOT_SUBMITTED)
@@ -563,6 +575,8 @@ model Specialty {
   name        String  @unique @db.VarChar(100)
   nameBn      String? @db.VarChar(100)
   description String? @db.Text
+  /// Hidden from patients and from new doctor applications when false.
+  isActive    Boolean @default(true)
 
   doctors DoctorSpecialty[]
 
@@ -696,10 +710,13 @@ model Appointment {
   paymentDueAt       DateTime?
   /// Joined the session's queue: serials follow this. Booking time, or payment time for a paid visit.
   queuedAt           DateTime          @default(now())
+  /// Booked for a family member managed in the patient's account; null = the account holder.
+  familyMemberId     String?           @db.Char(36)
   createdAt          DateTime          @default(now())
   updatedAt          DateTime          @updatedAt
 
   patient        PatientProfile         @relation(fields: [patientId], references: [id])
+  familyMember   FamilyMember?          @relation(fields: [familyMemberId], references: [id])
   doctor         DoctorProfile          @relation(fields: [doctorId], references: [id])
   clinic         Clinic?                @relation(fields: [clinicId], references: [id])
   slot           AppointmentSlot?       @relation(fields: [slotId], references: [id])
@@ -890,6 +907,8 @@ model PrescriptionItem {
   frequency      String  @db.VarChar(100)
   duration       String? @db.VarChar(100)
   instructions   String? @db.Text
+  /// the order the doctor wrote the medicines in
+  position       Int     @default(0) @db.SmallInt
 
   prescription Prescription         @relation(fields: [prescriptionId], references: [id], onDelete: Cascade)
   reminders    MedicationReminder[]
@@ -1005,6 +1024,7 @@ model AiMessage {
 
   conversation AiConversation  @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   feedback     AiFeedback[]
+  incidents    AiIncident[]
   review       AiSafetyReview?
 
   @@index([conversationId, createdAt])
@@ -1415,4 +1435,161 @@ model DoctorReview {
   @@index([commentHash])
   @@index([patientId])
   @@map("doctor_reviews")
+}
+
+/// Someone the account holder books and keeps records for (a child, a parent).
+/// Removing one only hides it: past appointments still name them.
+model FamilyMember {
+  id          String    @id @default(uuid()) @db.Char(36)
+  patientId   String    @db.Char(36)
+  fullName    String    @db.VarChar(150)
+  /// e.g. "Son", "Mother"
+  relation    String    @db.VarChar(50)
+  dateOfBirth DateTime? @db.Date
+  sex         String?   @db.VarChar(30)
+  removedAt   DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  patient      PatientProfile @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  appointments Appointment[]
+
+  @@index([patientId, removedAt])
+  @@map("family_members")
+}
+
+/// Medicines sold in Bangladesh: a generic (active ingredient) and its brands.
+model MedicineGeneric {
+  id        String  @id @default(uuid()) @db.Char(36)
+  name      String  @unique @db.VarChar(150)
+  nameBn    String? @db.VarChar(150)
+  drugClass String? @db.VarChar(150)
+
+  brands MedicineBrand[]
+
+  @@map("medicine_generics")
+}
+
+model MedicineBrand {
+  id           String   @id @default(uuid()) @db.Char(36)
+  genericId    String   @db.Char(36)
+  name         String   @db.VarChar(150)
+  strength     String?  @db.VarChar(100)
+  /// tablet, capsule, syrup, injection …
+  form         String?  @db.VarChar(50)
+  manufacturer String?  @db.VarChar(150)
+  /// Retail price per unit, when known.
+  priceBdt     Decimal? @db.Decimal(10, 2)
+
+  generic MedicineGeneric @relation(fields: [genericId], references: [id], onDelete: Cascade)
+
+  @@unique([name, strength, form])
+  @@index([name])
+  @@index([genericId])
+  @@map("medicine_brands")
+}
+
+enum AiIncidentType {
+  UNSAFE_ADVICE
+  MISSED_EMERGENCY
+  FABRICATED_CITATION
+  PRIVACY
+  WRONG_LANGUAGE
+  OTHER
+}
+
+enum AiIncidentSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum AiIncidentStatus {
+  NEW
+  INVESTIGATING
+  RESOLVED
+}
+
+enum AiIncidentSource {
+  USER_REPORT
+  SAFETY_FILTER
+  DOCTOR_REPORT
+  RED_TEAM
+}
+
+/// A possible AI safety problem, from a user's report or the safety filter.
+/// The excerpt is de-identified: no names, phone numbers or record ids.
+model AiIncident {
+  id            String             @id @default(uuid()) @db.Char(36)
+  /// assistant, triage, drug_check, medicine_guide, report_explain, visit_summary
+  feature       String             @db.VarChar(40)
+  type          AiIncidentType
+  severity      AiIncidentSeverity
+  status        AiIncidentStatus   @default(NEW)
+  source        AiIncidentSource
+  messageId     String?            @db.Char(36)
+  /// [{ role: "user" | "assistant", text }]
+  excerpt       Json
+  details       String?            @db.Text
+  modelVersion  String?            @db.VarChar(100)
+  promptVersion String?            @db.VarChar(50)
+  reportedById  String?            @db.Char(36)
+  reportedAt    DateTime           @default(now())
+  resolvedById  String?            @db.Char(36)
+  resolvedAt    DateTime?
+  rootCause     String?            @db.Text
+  action        String?            @db.Text
+  updatedAt     DateTime           @updatedAt
+
+  message    AiMessage? @relation(fields: [messageId], references: [id], onDelete: SetNull)
+  reportedBy User?      @relation("AiIncidentReporter", fields: [reportedById], references: [id], onDelete: SetNull)
+  resolvedBy User?      @relation("AiIncidentResolver", fields: [resolvedById], references: [id], onDelete: SetNull)
+
+  @@index([status, reportedAt])
+  @@map("ai_incidents")
+}
+
+/// Admin changes to a notification's text, by notification type (e.g. APPOINTMENT_CONFIRMED).
+/// Without a row the app's built-in text is used.
+model NotificationTemplate {
+  key         String   @id @db.VarChar(64)
+  titleEn     String   @db.VarChar(150)
+  bodyEn      String   @db.VarChar(500)
+  titleBn     String?  @db.VarChar(150)
+  bodyBn      String?  @db.VarChar(500)
+  /// false: this notification is not sent (security notices are always sent)
+  active      Boolean  @default(true)
+  updatedById String?  @db.Char(36)
+  updatedAt   DateTime @updatedAt
+
+  updatedBy User? @relation(fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@map("notification_templates")
+}
+
+/// System settings an admin can change, by key. Values are JSON.
+model SystemSetting {
+  key         String   @id @db.VarChar(64)
+  value       Json
+  updatedById String?  @db.Char(36)
+  updatedAt   DateTime @updatedAt
+
+  updatedBy User? @relation(fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@map("system_settings")
+}
+
+/// What a staff role may do in the admin dashboard. ADMIN always has everything;
+/// without rows a role has its built-in permissions.
+model RolePermission {
+  role        RoleName
+  permission  String   @db.VarChar(64)
+  updatedById String?  @db.Char(36)
+  createdAt   DateTime @default(now())
+
+  updatedBy User? @relation(fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@id([role, permission])
+  @@map("role_permissions")
 }

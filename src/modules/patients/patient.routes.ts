@@ -6,8 +6,10 @@ import { authorize } from '../../middlewares/authorize.js';
 import {
   createAllergySchema,
   createConditionSchema,
+  createFamilyMemberSchema,
   createMedicationSchema,
   grantConsentSchema,
+  updateFamilyMemberSchema,
   updatePatientSchema,
 } from './patient.schema.js';
 import * as consents from './consent.service.js';
@@ -25,6 +27,28 @@ patientRouter.get('/me', async (req: Request, res: Response) => {
 patientRouter.patch('/me', async (req: Request, res: Response) => {
   const body = parse(updatePatientSchema, req.body);
   res.json({ success: true, data: await service.updateMyProfile(requireAuth(req).userId, body, req.ip) });
+});
+
+// Family members the account holder books for (children, parents).
+patientRouter.get('/me/family', async (req: Request, res: Response) => {
+  res.json({ success: true, data: await service.listFamilyMembers(requireAuth(req).userId) });
+});
+
+patientRouter.post('/me/family', async (req: Request, res: Response) => {
+  const body = parse(createFamilyMemberSchema, req.body);
+  res.status(201).json({ success: true, data: await service.addFamilyMember(requireAuth(req).userId, body, req.ip) });
+});
+
+patientRouter.patch('/me/family/:id', async (req: Request, res: Response) => {
+  const { id } = parse(uuidParam, req.params);
+  const body = parse(updateFamilyMemberSchema, req.body);
+  res.json({ success: true, data: await service.updateFamilyMember(requireAuth(req).userId, id, body, req.ip) });
+});
+
+patientRouter.delete('/me/family/:id', async (req: Request, res: Response) => {
+  const { id } = parse(uuidParam, req.params);
+  await service.removeFamilyMember(requireAuth(req).userId, id, req.ip);
+  res.status(204).end();
 });
 
 patientRouter.post('/me/allergies', async (req: Request, res: Response) => {

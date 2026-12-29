@@ -116,7 +116,10 @@ export async function exportMyData(userId: string, ip?: string) {
               issuedAt: true,
               cancelledAt: true,
               doctor: { select: { user: { select: { fullName: true } } } },
-              items: { select: { medicineName: true, strength: true, dosage: true, route: true, frequency: true, duration: true, instructions: true } },
+              items: {
+                select: { medicineName: true, strength: true, dosage: true, route: true, frequency: true, duration: true, instructions: true },
+                orderBy: [{ position: 'asc' }, { id: 'asc' }],
+              },
             },
             orderBy: { issuedAt: 'desc' },
           },

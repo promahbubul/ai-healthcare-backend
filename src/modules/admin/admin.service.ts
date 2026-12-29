@@ -8,15 +8,84 @@ import { hashPassword } from '../auth/auth.service.js';
 import { assertSpecialtiesExist, replaceSpecialties } from '../doctors/doctor.service.js';
 import { DOCUMENT_LABELS, documentsOf, missingDocuments, verificationDocumentsSelect } from '../doctors/verification-documents.service.js';
 
-export async function overview() {
-  const [patients, doctors, pendingDoctors, activeUsers, appointments] = await Promise.all([
-    prisma.userRole.count({ where: { role: 'PATIENT' } }),
-    prisma.userRole.count({ where: { role: 'DOCTOR' } }),
-    prisma.doctorProfile.count({ where: { verificationStatus: 'PENDING' } }),
-    prisma.user.count({ where: { status: 'ACTIVE' } }),
-    prisma.appointment.count(),
-  ]);
-  return { patients, doctors, pendingDoctors, activeUsers, appointments };
+const DHAKA_OFFSET_MS = 6 * 3_600_000; // UTC+6, no daylight saving
+const OVERVIEW_DAYS = 14;
+
+/** YYYY-MM-DD in Bangladesh time */
+export const dhakaDay = (d: Date) => new Date(d.getTime() + DHAKA_OFFSET_MS).toISOString().slice(0, 10);
+/** the last `days` Bangladesh days, oldest first, ending today */
+export function lastDays(days: number, now = new Date()) {
+  const today = Date.parse(`${dhakaDay(now)}T00:00:00Z`);
+  return Array.from({ length: days }, (_, i) => new Date(today - (days - 1 - i) * 86_400_000).toISOString().slice(0, 10));
+}
+/** start of a Bangladesh day as an instant */
+const dayStart = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) - DHAKA_OFFSET_MS);
+
+/** Counts for the admin home: totals, then the last 14 days of visits and sign-ups (Bangladesh days). */
+export async function overview(now = new Date()) {
+  const days = lastDays(OVERVIEW_DAYS, now);
+  const from = dayStart(days[0]!);
+  const today = dayStart(days[days.length - 1]!);
+  const tomorrow = new Date(today.getTime() + 86_400_000);
+
+  const [patients, doctors, pendingDoctors, activeUsers, appointments, flaggedReviews, appointmentsToday, activeUsers7d, openTickets, openIncidents, visits, signups] =
+    await Promise.all([
+      prisma.userRole.count({ where: { role: 'PATIENT' } }),
+      prisma.userRole.count({ where: { role: 'DOCTOR' } }),
+      prisma.doctorProfile.count({ where: { verificationStatus: 'PENDING' } }),
+      prisma.user.count({ where: { status: 'ACTIVE' } }),
+      prisma.appointment.count(),
+      prisma.doctorReview.count({ where: { status: 'PENDING_MODERATION' } }),
+      prisma.appointment.count({ where: { startsAt: { gte: today, lt: tomorrow }, status: { notIn: ['CANCELLED', 'PENDING_PAYMENT'] } } }),
+      prisma.user.count({ where: { lastLoginAt: { gte: new Date(now.getTime() - 7 * 86_400_000) } } }),
+      prisma.supportTicket.count({ where: { status: { in: ['OPEN', 'IN_PROGRESS'] } } }),
+      prisma.aiIncident.count({ where: { status: { in: ['NEW', 'INVESTIGATING'] } } }),
+      prisma.appointment.findMany({
+        where: { startsAt: { gte: from, lt: tomorrow }, status: { in: ['COMPLETED', 'CANCELLED', 'NO_SHOW'] } },
+        select: { startsAt: true, status: true },
+      }),
+      prisma.userRole.findMany({
+        where: { role: { in: ['PATIENT', 'DOCTOR'] }, user: { createdAt: { gte: from, lt: tomorrow } } },
+        select: { role: true, user: { select: { createdAt: true } } },
+      }),
+    ]);
+
+  const byDay = new Map(days.map((date) => [date, { date, completed: 0, cancelled: 0, noShow: 0 }]));
+  for (const v of visits) {
+    const d = byDay.get(dhakaDay(v.startsAt));
+    if (!d) continue;
+    if (v.status === 'COMPLETED') d.completed++;
+    else if (v.status === 'CANCELLED') d.cancelled++;
+    else d.noShow++;
+  }
+  const signupDays = new Map(days.map((date) => [date, { date, patients: 0, doctors: 0 }]));
+  for (const r of signups) {
+    const d = signupDays.get(dhakaDay(r.user.createdAt));
+    if (!d) continue;
+    if (r.role === 'PATIENT') d.patients++;
+    else d.doctors++;
+  }
+
+  return {
+    // kept for older clients
+    patients,
+    doctors,
+    pendingDoctors,
+    activeUsers,
+    appointments,
+    totals: {
+      patients,
+      doctors,
+      pendingVerifications: pendingDoctors,
+      flaggedReviews,
+      appointmentsToday,
+      activeUsers7d,
+      openTickets,
+      openIncidents,
+    },
+    appointmentsByDay: [...byDay.values()],
+    signupsByDay: [...signupDays.values()],
+  };
 }
 
 export async function listUsers(
@@ -200,7 +269,7 @@ export async function createDoctor(adminId: string, input: CreateDoctorInput, ip
   if (existing) throw AppError.conflict('An account with this phone or email already exists', 'ACCOUNT_EXISTS');
   const taken = await prisma.doctorProfile.findUnique({ where: { registrationNumber: input.registrationNumber }, select: { id: true } });
   if (taken) throw AppError.conflict('Another doctor already has this BMDC number', 'REGISTRATION_EXISTS');
-  const specialtyIds = await assertSpecialtiesExist(input.specialtyIds);
+  const specialtyIds = await assertSpecialtiesExist(input.specialtyIds, true);
   const passwordHash = await hashPassword(input.temporaryPassword);
 
   return prisma.$transaction(async (tx) => {
@@ -397,4 +466,58 @@ export async function getAppointment(id: string) {
   });
   if (!appt) throw AppError.notFound('Appointment');
   return appt;
+}
+
+/**
+ * Doctor applications for the verification screen: pending ones first in, or the
+ * approved and rejected history. Each carries the papers, the AI reading of the
+ * certificate (advisory) and who decided.
+ */
+export async function listVerifications(status: 'PENDING' | 'APPROVED' | 'REJECTED' | undefined, pagination: Pagination) {
+  const where: Prisma.DoctorVerificationWhereInput = status ? { status } : {};
+  const [rows, total] = await Promise.all([
+    prisma.doctorVerification.findMany({
+      where,
+      select: {
+        id: true,
+        status: true,
+        credentialType: true,
+        credentialRef: true,
+        createdAt: true,
+        reviewedAt: true,
+        reviewNotes: true,
+        createdByAdminId: true,
+        extraction: true,
+        extractionModel: true,
+        extractedAt: true,
+        reviewer: { select: { id: true, fullName: true } },
+        doctor: {
+          select: {
+            id: true,
+            registrationNumber: true,
+            experienceYears: true,
+            user: { select: { id: true, fullName: true, phone: true, email: true } },
+            specialties: { select: { specialty: { select: { id: true, name: true } } } },
+          },
+        },
+        ...verificationDocumentsSelect,
+      },
+      // pending: oldest first (fair queue); decided: newest first
+      orderBy: status === 'PENDING' ? { createdAt: 'asc' } : { createdAt: 'desc' },
+      ...toSkipTake(pagination),
+    }),
+    prisma.doctorVerification.count({ where }),
+  ]);
+  const adminIds = [...new Set(rows.map((r) => r.createdByAdminId).filter((id): id is string => !!id))];
+  const admins = adminIds.length
+    ? new Map((await prisma.user.findMany({ where: { id: { in: adminIds } }, select: { id: true, fullName: true } })).map((u) => [u.id, u]))
+    : new Map<string, { id: string; fullName: string }>();
+  const items = rows.map(({ createdByAdminId, documents: _documents, ...r }) => ({
+    ...r,
+    source: createdByAdminId ? ('ADMIN' as const) : ('APP' as const),
+    addedBy: createdByAdminId ? (admins.get(createdByAdminId) ?? { id: createdByAdminId, fullName: null }) : null,
+    documents: documentsOf({ ...r, documents: _documents }),
+    missingDocuments: missingDocuments({ ...r, documents: _documents }),
+  }));
+  return paginated(items, total, pagination);
 }

@@ -150,7 +150,7 @@ export async function matchDoctors(c: MatchCriteria) {
       if (c.maxFee !== undefined) reasons.push('WITHIN_BUDGET');
       const rating = ratingOf.get(row.id);
       return {
-        doctor: toPublicDoctor(row),
+        doctor: toPublicDoctor(row, ratingOf.get(row.id)),
         score,
         reasons,
         rating: rating ? { average: Math.round(rating.average * 10) / 10, count: rating.count } : { average: null, count: 0 },

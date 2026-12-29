@@ -1,5 +1,6 @@
 import argon2 from 'argon2';
 import { prisma } from '../src/database/prisma.js';
+import { STARTER_CATALOG } from '../src/modules/medicines/catalog-seed.js';
 
 const specialties = [
   { name: 'General Medicine', nameBn: 'মেডিসিন' },
@@ -21,6 +22,25 @@ async function main() {
     await prisma.specialty.upsert({ where: { name: s.name }, update: { nameBn: s.nameBn }, create: s });
   }
   console.log(`Seeded ${specialties.length} specialties`);
+
+  // Starter medicine catalog (development); a licensed drug database replaces it before launch.
+  let brandCount = 0;
+  for (const m of STARTER_CATALOG) {
+    const generic = await prisma.medicineGeneric.upsert({
+      where: { name: m.generic },
+      update: { drugClass: m.drugClass },
+      create: { name: m.generic, drugClass: m.drugClass },
+    });
+    for (const [name, strength, form, manufacturer] of m.brands) {
+      await prisma.medicineBrand.upsert({
+        where: { name_strength_form: { name, strength, form } },
+        update: { manufacturer, genericId: generic.id },
+        create: { name, strength, form, manufacturer, genericId: generic.id },
+      });
+      brandCount++;
+    }
+  }
+  console.log(`Seeded ${STARTER_CATALOG.length} medicines and ${brandCount} brands`);
 
   const email = process.env.SEED_ADMIN_EMAIL?.trim().toLowerCase();
   const password = process.env.SEED_ADMIN_PASSWORD;

@@ -63,6 +63,7 @@ async function dayQueue(row: Row) {
       id: true,
       status: true,
       patient: { select: { user: { select: { fullName: true } } } },
+      familyMember: { select: { fullName: true } },
       videoMeeting: { select: { joinUrl: true, linkSetAt: true } },
     },
   });
@@ -72,7 +73,8 @@ async function dayQueue(row: Row) {
     hasLink: !!r.videoMeeting?.joinUrl,
     linkSetAt: r.videoMeeting?.linkSetAt ?? null,
     joinUrl: r.videoMeeting?.joinUrl ?? null,
-    patientName: r.patient.user.fullName,
+    // the person seen: a family member when booked for one
+    patientName: r.familyMember?.fullName ?? r.patient.user.fullName,
   }));
 }
 

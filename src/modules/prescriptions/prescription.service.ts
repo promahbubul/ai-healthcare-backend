@@ -14,7 +14,7 @@ const PRESCRIBE_WINDOW_DAYS = 7;
 const RESOURCE = 'prescription';
 
 const include = {
-  items: { orderBy: { id: 'asc' } },
+  items: { orderBy: [{ position: 'asc' }, { id: 'asc' }] },
   doctor: {
     select: {
       id: true,
@@ -73,7 +73,8 @@ function toView(row: Row, viewer: Viewer) {
 }
 
 const itemData = (items: PrescriptionBody['items']) =>
-  items.map((i) => ({
+  items.map((i, position) => ({
+    position,
     medicineName: i.medicineName,
     strength: i.strength ?? null,
     dosage: i.dosage,

@@ -744,7 +744,9 @@ check('POST /appointments/:id/cancel (doctor)', ok(r) && r.body.data.status === 
     check('session limits back', ok(r), r.body);
 
     for (const a of [s1, s2]) await call('POST', `/appointments/${a.id}/cancel`, { token: P.token, body: {} });
-    r = await call('POST', '/appointments', { token: P.token, body: { sessionId: online.id, date: '2020-01-01', ...email } });
+    // saving the hours again gives the sessions new ids: use the current one
+    const onlineNow = (await sessionsOf()).find((x: any) => x.type === 'ONLINE');
+    r = await call('POST', '/appointments', { token: P.token, body: { sessionId: onlineNow?.id, date: '2020-01-01', ...email } });
     check('a session on a past date → 400', r.status === 400, r.body);
   }
 }

@@ -1,3 +1,4 @@
+import { render } from '../notification-templates/template.service.js';
 import type { z } from 'zod';
 import { AppError } from '../../common/errors/app-error.js';
 import { logger } from '../../common/logger/logger.js';
@@ -294,7 +295,8 @@ export async function processDueDoses(now = new Date(), batchSize = 200) {
     if (!count) continue; // another worker took it
 
     if (now.getTime() - doseTime.getTime() > NOTIFY_STALE_MS) continue;
-    const text = messages.medicationReminder(r.patient.preferredLanguage);
+    const text = await render('MEDICATION_REMINDER', r.patient.preferredLanguage, messages.medicationReminder(r.patient.preferredLanguage));
+    if (!text) continue; // an admin switched medicine reminders off
     const { count: created } = await prisma.notification.createMany({
       data: [
         {

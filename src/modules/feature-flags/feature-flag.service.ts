@@ -1,6 +1,7 @@
 import { AppError } from '../../common/errors/app-error.js';
 import { prisma } from '../../database/prisma.js';
 import { recordAudit } from '../audit-logs/audit-log.service.js';
+import { publicSettings } from '../settings/settings.service.js';
 
 /**
  * Flags the backend itself acts on. Their defaults apply until an admin
@@ -145,5 +146,6 @@ export async function clientConfig() {
     flags[key] = row?.enabled ?? SERVER_FLAGS[key].default;
   }
   for (const r of rows) if (!isServerFlag(r.key) && r.clientVisible) flags[r.key] = r.enabled;
-  return { flags };
+  // support contacts, the emergency number and the booking rules the apps show
+  return { flags, ...(await publicSettings()) };
 }

@@ -20,6 +20,7 @@ import * as knowledge from './knowledge.service.js';
 import * as review from './review.service.js';
 import { z } from 'zod';
 import { aiToolsRouter } from '../ai-tools/ai-tools.routes.js';
+import { incidentAdminRouter, reportHandler } from '../ai-incidents/incident.routes.js';
 
 /** Patient-facing assistant, mounted at /api/v1/ai. */
 export const aiRouter = Router();
@@ -87,11 +88,16 @@ aiRouter.post('/messages/:id/feedback', async (req: Request, res: Response) => {
   res.json({ success: true, data: await assistant.giveFeedback(requireAuth(req).userId, id, body.rating, body.feedback) });
 });
 
+// A patient reports an answer as unsafe or wrong: it becomes an AI incident for staff to review.
+aiRouter.post('/messages/:id/report', reportHandler);
+
 // Care tools: triage, doctor matching, medicine check and guide.
 aiRouter.use(aiToolsRouter);
 
 /** Knowledge base management, mounted at /api/v1/admin/ai (the admin router checks the role). */
 export const aiAdminRouter = Router();
+
+aiAdminRouter.use('/incidents', incidentAdminRouter);
 
 aiAdminRouter.get('/sources', async (req: Request, res: Response) => {
   const { status, ...page } = parse(listSourcesQuery, req.query);

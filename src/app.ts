@@ -20,6 +20,7 @@ import { appointmentRouter } from './modules/appointments/appointment.routes.js'
 import { videoRouter } from './modules/video/video.routes.js';
 import { paymentCallbackRouter } from './modules/payments/payment.routes.js';
 import { medicalRecordRouter } from './modules/medical-records/medical-record.routes.js';
+import { medicineRouter } from './modules/medicines/medicine.routes.js';
 import { notificationRouter } from './modules/notifications/notification.routes.js';
 import { prescriptionRouter } from './modules/prescriptions/prescription.routes.js';
 import { devStorageRouter } from './modules/storage/dev-storage.routes.js';
@@ -84,6 +85,7 @@ export function createApp() {
   // the gateway's callbacks: public, and checked with the gateway itself
   v1.use('/payments', paymentCallbackRouter);
   v1.use('/notifications', notificationRouter);
+  v1.use('/medicines', medicineRouter);
   v1.use('/medical-records', medicalRecordRouter);
   v1.use('/prescriptions', prescriptionRouter);
   v1.use('/ai', aiRouter);

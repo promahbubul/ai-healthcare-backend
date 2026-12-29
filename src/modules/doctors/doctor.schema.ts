@@ -37,6 +37,8 @@ export const applySchema = z
 export const updateDoctorSchema = z
   .object({
     ...profileFields,
+    /** Fee for an online visit; null = the same as consultationFee. */
+    onlineFee: z.number().nonnegative().max(1_000_000).nullable(),
     /** false = every booking waits for the doctor to confirm it. */
     autoConfirmBookings: z.boolean(),
   })

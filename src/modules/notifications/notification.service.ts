@@ -2,6 +2,7 @@ import { AppError } from '../../common/errors/app-error.js';
 import { paginated, toSkipTake, type Pagination } from '../../common/validation/common.schema.js';
 import { prisma, type Tx } from '../../database/prisma.js';
 import type { Prisma } from '../../generated/prisma/client.js';
+import { languageOf, render } from '../notification-templates/template.service.js';
 
 /**
  * In-app notifications. Title and body must be safe to show on a locked
@@ -17,8 +18,11 @@ export async function notify(
   body: string,
   data?: Prisma.InputJsonValue,
 ) {
+  // an admin may have changed this type's text, or switched it off (Admin → Notification templates)
+  const text = await render(type, await languageOf(tx, userId), { title, body });
+  if (!text) return;
   await tx.notification.create({
-    data: { userId, type, title, bodyTemplate: body, ...(data !== undefined ? { data } : {}) },
+    data: { userId, type, title: text.title, bodyTemplate: text.body, ...(data !== undefined ? { data } : {}) },
   });
 }
 
@@ -66,4 +70,10 @@ export async function markAllRead(userId: string) {
     data: { readAt: new Date() },
   });
   return { updated: count };
+}
+
+/** The user clears a notification from their list. */
+export async function removeNotification(userId: string, id: string) {
+  const { count } = await prisma.notification.deleteMany({ where: { id, userId } });
+  if (count === 0) throw AppError.notFound('Notification');
 }

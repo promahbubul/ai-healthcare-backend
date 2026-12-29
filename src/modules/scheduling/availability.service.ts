@@ -10,6 +10,7 @@ import {
   zonedTimeToUtc,
 } from '../../common/utils/time.js';
 import { prisma } from '../../database/prisma.js';
+import type { Prisma } from '../../generated/prisma/client.js';
 import { recordAudit } from '../audit-logs/audit-log.service.js';
 import type { AppointmentType } from '../../generated/prisma/enums.js';
 import type { CreateTimeOffInput, SetAvailabilityInput } from './availability.schema.js';
@@ -31,10 +32,15 @@ export interface FreeSlot {
 export async function getBookableDoctor(doctorId: string) {
   const doctor = await prisma.doctorProfile.findFirst({
     where: { id: doctorId, verificationStatus: 'APPROVED', user: { status: 'ACTIVE' } },
-    select: { id: true, userId: true, consultationFee: true, currency: true, autoConfirmBookings: true },
+    select: { id: true, userId: true, consultationFee: true, onlineFee: true, currency: true, autoConfirmBookings: true },
   });
   if (!doctor) throw AppError.notFound('Doctor');
   return doctor;
+}
+
+/** What a visit of this type costs: online visits have their own fee when the doctor set one. */
+export function feeFor(doctor: { consultationFee: Prisma.Decimal | null; onlineFee: Prisma.Decimal | null }, type: 'IN_PERSON' | 'ONLINE') {
+  return type === 'ONLINE' ? (doctor.onlineFee ?? doctor.consultationFee) : doctor.consultationFee;
 }
 
 // ─────────────────────── Weekly rules (doctor) ───────────────────────

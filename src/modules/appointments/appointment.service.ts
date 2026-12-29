@@ -9,8 +9,8 @@ import type { AuthContext } from '../../types/express.js';
 import { recordAudit } from '../audit-logs/audit-log.service.js';
 import { getOwnDoctorProfile } from '../doctors/doctor.service.js';
 import { notify } from '../notifications/notification.service.js';
-import { getPatientIdForUser } from '../patients/patient.service.js';
-import { getAvailabilityRules, getBookableDoctor, requireFreeSlot } from '../scheduling/availability.service.js';
+import { assertOwnFamilyMember, getPatientIdForUser } from '../patients/patient.service.js';
+import { feeFor, getAvailabilityRules, getBookableDoctor, requireFreeSlot } from '../scheduling/availability.service.js';
 import { lockSessionAndCheck, requireOpenSession, serialsFor } from '../scheduling/session.service.js';
 import { ACTIVE_APPOINTMENT_STATUSES } from '../scheduling/scheduling.policy.js';
 import { claimSlot, releasePatientHolds, releaseSlot } from '../scheduling/slot.service.js';
@@ -35,6 +35,7 @@ const appointmentInclude = {
   patient: {
     select: { id: true, userId: true, dateOfBirth: true, sex: true, user: { select: { fullName: true } } },
   },
+  familyMember: { select: { id: true, fullName: true, relation: true, dateOfBirth: true, sex: true } },
   clinic: { select: { id: true, name: true, address: true, city: true, phone: true } },
   videoMeeting: { select: { joinUrl: true } },
   payments: { select: payments.appointmentPaymentSelect, orderBy: { createdAt: 'desc' }, take: 5 },
@@ -89,12 +90,24 @@ function toView(row: AppointmentRow, actor: Actor, serials?: Map<string, number>
       fullName: row.doctor.user.fullName,
       specialties: row.doctor.specialties.map((s) => s.specialty),
     },
-    patient: {
-      id: row.patient.id,
-      fullName: row.patient.user.fullName,
-      age: ageFrom(row.patient.dateOfBirth),
-      sex: row.patient.sex,
-    },
+    /** the person seen: the account holder, or the family member it was booked for */
+    patient: row.familyMember
+      ? {
+          id: row.patient.id,
+          fullName: row.familyMember.fullName,
+          age: ageFrom(row.familyMember.dateOfBirth),
+          sex: row.familyMember.sex,
+        }
+      : {
+          id: row.patient.id,
+          fullName: row.patient.user.fullName,
+          age: ageFrom(row.patient.dateOfBirth),
+          sex: row.patient.sex,
+        },
+    /** booked for a family member of the account holder; null = for themselves */
+    familyMember: row.familyMember
+      ? { id: row.familyMember.id, fullName: row.familyMember.fullName, relation: row.familyMember.relation, bookedBy: row.patient.user.fullName }
+      : null,
     clinic: row.clinic,
     /** online visits paid in the app: amount, how it stands, and while unpaid where to pay (patient) */
     payment: payments.paymentView(row.payments, actor, row.paymentDueAt),
@@ -221,17 +234,19 @@ const typeMismatch = (sessionType: 'IN_PERSON' | 'ONLINE') =>
     { field: 'type', sessionType },
   );
 
-/** One serial per patient per session (a double tap must not book twice). */
+/** One serial per person per session (a double tap must not book twice); a family member is a separate person. */
 async function assertNotInSession(
   db: Pick<Tx, 'appointment'>,
   patientId: string,
   doctorId: string,
   window: { startsAt: Date; endsAt: Date },
   excludeId?: string,
+  familyMemberId: string | null = null,
 ) {
   const mine = await db.appointment.findFirst({
     where: {
       patientId,
+      familyMemberId,
       doctorId,
       status: { in: [...ACTIVE_APPOINTMENT_STATUSES, 'PENDING_PAYMENT'] },
       startsAt: { gte: window.startsAt, lt: window.endsAt },
@@ -270,12 +285,15 @@ async function bookSession(userId: string, patientId: string, input: BookAppoint
   const clinicId = await resolveClinic(rule.doctorId, rule.type, input.clinicId);
   const now = new Date();
   // Online visits are paid when booked: the place is held until paymentDueAt, the serial comes with the payment.
-  const mustPay = rule.type === 'ONLINE' && payments.paymentsEnabled() && Number(doctor.consultationFee ?? 0) > 0;
+  const fee = feeFor(doctor, rule.type);
+  const mustPay = rule.type === 'ONLINE' && payments.paymentsEnabled() && Number(fee ?? 0) > 0;
+  const familyMemberId = input.familyMemberId ?? null;
+  if (familyMemberId) await assertOwnFamilyMember(patientId, familyMemberId);
   const status: AppointmentStatus = mustPay ? 'PENDING_PAYMENT' : 'CONFIRMED';
 
   const { appointment, paymentId } = await prisma.$transaction(async (tx) => {
     await lockSessionAndCheck(tx, rule.doctorId, view, rule.maxPatients);
-    await assertNotInSession(tx, patientId, rule.doctorId, view);
+    await assertNotInSession(tx, patientId, rule.doctorId, view, undefined, familyMemberId);
     const created = await tx.appointment.create({
       data: {
         patientId,
@@ -286,7 +304,8 @@ async function bookSession(userId: string, patientId: string, input: BookAppoint
         startsAt: view.startsAt,
         endsAt: view.endsAt,
         timezone: rule.timezone,
-        feeAmount: doctor.consultationFee,
+        feeAmount: fee,
+        familyMemberId,
         currency: doctor.currency,
         reason: input.reason ?? null,
         confirmedAt: mustPay ? null : now,
@@ -304,7 +323,7 @@ async function bookSession(userId: string, patientId: string, input: BookAppoint
         resourceType: 'appointment',
         resourceId: created.id,
         ip,
-        metadata: { status, sessionId: rule.id, date: input.date },
+        metadata: { status, sessionId: rule.id, date: input.date, ...(familyMemberId ? { familyMemberId } : {}) },
       },
       tx,
     );
@@ -415,6 +434,7 @@ export async function book(userId: string, input: BookAppointmentInput, ip?: str
 
   const doctor = await getBookableDoctor(doctorId);
   if (doctor.userId === userId) throw AppError.forbidden('You cannot book an appointment with yourself');
+  if (input.familyMemberId) await assertOwnFamilyMember(patientId, input.familyMemberId);
 
   // Re-validate against the live schedule (time off may have been added since the hold).
   const free = await requireFreeSlot(doctorId, startsAt, patientId);
@@ -438,7 +458,8 @@ export async function book(userId: string, input: BookAppointmentInput, ip?: str
         startsAt: free.startsAt,
         endsAt: free.endsAt,
         timezone: free.timezone,
-        feeAmount: doctor.consultationFee,
+        feeAmount: feeFor(doctor, type),
+        familyMemberId: input.familyMemberId ?? null,
         currency: doctor.currency,
         reason: input.reason ?? null,
         confirmedAt: status === 'CONFIRMED' ? now : null,
@@ -493,7 +514,7 @@ async function moveToSession(auth: AuthContext, row: AppointmentRow, sessionId: 
 
   await prisma.$transaction(async (tx) => {
     await lockSessionAndCheck(tx, row.doctorId, view, rule.maxPatients, row.id);
-    await assertNotInSession(tx, row.patientId, row.doctorId, view, row.id);
+    await assertNotInSession(tx, row.patientId, row.doctorId, view, row.id, row.familyMemberId);
     await transition(tx, row, {
       slotId: null,
       startsAt: view.startsAt,

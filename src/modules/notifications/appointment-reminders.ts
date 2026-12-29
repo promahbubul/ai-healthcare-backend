@@ -1,3 +1,4 @@
+import { render } from '../notification-templates/template.service.js';
 import { logger } from '../../common/logger/logger.js';
 import { prisma } from '../../database/prisma.js';
 import { messages, type Lang } from './messages.js';
@@ -35,21 +36,25 @@ export async function createAppointmentReminders(now = new Date()) {
     });
     if (!appointments.length) continue;
 
-    const { count } = await prisma.notification.createMany({
-      data: appointments.map((a) => {
-        const lang = a.patient.preferredLanguage;
-        const text = messages.appointmentReminder(lang, formatWhen(a.startsAt, a.timezone, lang), w.soon);
-        return {
-          userId: a.patient.userId,
-          type: `APPOINTMENT_REMINDER_${w.tag.toUpperCase()}`,
-          title: text.title,
-          bodyTemplate: text.body,
-          data: { appointmentId: a.id },
-          dedupeKey: `appt:${w.tag}:${a.id}:${a.startsAt.toISOString()}`,
-        };
-      }),
-      skipDuplicates: true,
-    });
+    // the admin's text when set (Notification templates), else the built-in one; none when switched off
+    const templateKey = w.soon ? 'APPOINTMENT_REMINDER_SOON' : 'APPOINTMENT_REMINDER';
+    const rows = [];
+    for (const a of appointments) {
+      const lang = a.patient.preferredLanguage;
+      const when = formatWhen(a.startsAt, a.timezone, lang);
+      const text = await render(templateKey, lang, messages.appointmentReminder(lang, when, w.soon), { when });
+      if (!text) continue;
+      rows.push({
+        userId: a.patient.userId,
+        type: `APPOINTMENT_REMINDER_${w.tag.toUpperCase()}`,
+        title: text.title,
+        bodyTemplate: text.body,
+        data: { appointmentId: a.id },
+        dedupeKey: `appt:${w.tag}:${a.id}:${a.startsAt.toISOString()}`,
+      });
+    }
+    if (!rows.length) continue;
+    const { count } = await prisma.notification.createMany({ data: rows, skipDuplicates: true });
     created += count;
   }
   if (created) logger.info({ created }, 'Appointment reminders created');

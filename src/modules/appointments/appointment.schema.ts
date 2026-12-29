@@ -34,6 +34,8 @@ export const bookAppointmentSchema = z
      */
     clinicId: z.uuid().optional(),
     reason: z.string().trim().max(1000).optional(),
+    /** Book for a family member in the patient's account (GET /patients/me/family); omit for yourself. */
+    familyMemberId: z.uuid().optional(),
     /** Online visits only, and required there: the Google account the patient joins the Meet with. */
     videoEmail: z.string().trim().toLowerCase().max(254).pipe(z.email()).optional(),
   })

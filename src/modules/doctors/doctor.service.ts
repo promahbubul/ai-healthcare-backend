@@ -13,9 +13,15 @@ export const publicDoctorSelect = {
   bio: true,
   experienceYears: true,
   consultationFee: true,
+  onlineFee: true,
   currency: true,
   languages: true,
   verificationStatus: true,
+  registrationNumber: true,
+  // the specialist degree of the approved application, shown with the BMDC number
+  verifications: { where: { status: 'APPROVED' }, orderBy: { reviewedAt: 'desc' }, take: 1, select: { specialistDegree: true } },
+  // which kinds of session the doctor holds: clinic, online or both
+  availability: { select: { type: true } },
   user: { select: { fullName: true } },
   specialties: { select: { specialty: { select: { id: true, name: true, nameBn: true } } } },
   // Inactive clinics are hidden from patients.
@@ -27,14 +33,26 @@ export const publicDoctorSelect = {
 
 export type PublicDoctorRow = Prisma.DoctorProfileGetPayload<{ select: typeof publicDoctorSelect }>;
 
-export function toPublicDoctor(row: PublicDoctorRow) {
+export type Rating = { average: number | null; count: number };
+
+export function toPublicDoctor(row: PublicDoctorRow, rating: Rating = { average: null, count: 0 }) {
   return {
     id: row.id,
     fullName: row.user.fullName,
     bio: row.bio,
     experienceYears: row.experienceYears,
     consultationFee: row.consultationFee?.toString() ?? null,
+    /** fee for an online visit (the clinic fee when the doctor set none) */
+    onlineFee: (row.onlineFee ?? row.consultationFee)?.toString() ?? null,
     currency: row.currency,
+    /** BMDC registration number, shown with the verified badge */
+    registrationNumber: row.registrationNumber,
+    /** e.g. "FCPS (Medicine)"; null when the doctor is not a specialist */
+    specialistDegree: row.verifications[0]?.specialistDegree ?? null,
+    /** IN_PERSON and/or ONLINE: the kinds of session the doctor holds each week */
+    sessionTypes: [...new Set(row.availability.map((a) => a.type))].sort(),
+    /** published reviews: average stars (one decimal) and how many */
+    rating,
     languages: row.languages ? row.languages.split(',') : [],
     verified: row.verificationStatus === 'APPROVED',
     specialties: row.specialties.map((s) => s.specialty),
@@ -87,13 +105,32 @@ export async function listDoctors(query: z.infer<typeof listDoctorsQuery>) {
     prisma.doctorProfile.count({ where }),
   ]);
 
-  return paginated(rows.map(toPublicDoctor), total, query);
+  const ratings = await ratingsOf(rows.map((r) => r.id));
+  return paginated(
+    rows.map((r) => toPublicDoctor(r, ratings.get(r.id))),
+    total,
+    query,
+  );
+}
+
+/** Published reviews per doctor: average (one decimal) and count. */
+export async function ratingsOf(doctorIds: string[]): Promise<Map<string, Rating>> {
+  if (!doctorIds.length) return new Map();
+  const rows = await prisma.doctorReview.groupBy({
+    by: ['doctorId'],
+    where: { doctorId: { in: doctorIds }, status: 'PUBLISHED' },
+    _avg: { rating: true },
+    _count: { _all: true },
+  });
+  return new Map(
+    rows.map((r) => [r.doctorId, { average: r._avg.rating === null ? null : Math.round(r._avg.rating * 10) / 10, count: r._count._all }]),
+  );
 }
 
 export async function getDoctor(id: string) {
   const row = await prisma.doctorProfile.findFirst({ where: { id, ...listableWhere }, select: publicDoctorSelect });
   if (!row) throw AppError.notFound('Doctor');
-  return toPublicDoctor(row);
+  return toPublicDoctor(row, (await ratingsOf([row.id])).get(row.id));
 }
 
 export async function getOwnDoctorProfile(userId: string) {
@@ -113,7 +150,7 @@ export async function getMyDoctorProfile(userId: string) {
     }),
   ]);
   return {
-    ...toPublicDoctor(row),
+    ...toPublicDoctor(row, (await ratingsOf([row.id])).get(row.id)),
     registrationNumber: profile.registrationNumber,
     verificationStatus: profile.verificationStatus,
     autoConfirmBookings: profile.autoConfirmBookings,
@@ -127,9 +164,10 @@ export async function getMyDoctorProfile(userId: string) {
   };
 }
 
-export async function assertSpecialtiesExist(ids: string[]) {
+/** activeOnly: a new application or admin-added doctor may only pick specialties still offered. */
+export async function assertSpecialtiesExist(ids: string[], activeOnly = false) {
   const unique = [...new Set(ids)];
-  const count = await prisma.specialty.count({ where: { id: { in: unique } } });
+  const count = await prisma.specialty.count({ where: { id: { in: unique }, ...(activeOnly ? { isActive: true } : {}) } });
   if (count !== unique.length) {
     throw AppError.badRequest('One or more specialties do not exist', [{ path: 'specialtyIds', message: 'Unknown specialty' }]);
   }
@@ -149,7 +187,7 @@ export async function applyForVerification(userId: string, input: ApplyInput, ip
   if (profile.verificationStatus === 'APPROVED') {
     throw AppError.conflict('Your account is already verified', 'ALREADY_VERIFIED');
   }
-  const specialtyIds = await assertSpecialtiesExist(input.specialtyIds);
+  const specialtyIds = await assertSpecialtiesExist(input.specialtyIds, true);
 
   await prisma.$transaction(async (tx) => {
     await tx.doctorProfile.update({
@@ -193,6 +231,7 @@ export async function updateMyDoctorProfile(userId: string, input: UpdateDoctorI
         ...(input.bio !== undefined ? { bio: input.bio } : {}),
         ...(input.experienceYears !== undefined ? { experienceYears: input.experienceYears } : {}),
         ...(input.consultationFee !== undefined ? { consultationFee: input.consultationFee } : {}),
+        ...(input.onlineFee !== undefined ? { onlineFee: input.onlineFee } : {}),
         ...(input.languages !== undefined ? { languages: input.languages.join(',') } : {}),
         ...(input.autoConfirmBookings !== undefined ? { autoConfirmBookings: input.autoConfirmBookings } : {}),
       },

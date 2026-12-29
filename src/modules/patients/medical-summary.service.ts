@@ -60,7 +60,7 @@ export async function getMedicalSummary(userId: string) {
         doctor: { select: { id: true, user: { select: { fullName: true } } } },
         items: {
           select: { medicineName: true, strength: true, dosage: true, route: true, frequency: true, duration: true, instructions: true },
-          orderBy: { id: 'asc' },
+          orderBy: [{ position: 'asc' }, { id: 'asc' }],
         },
       },
       orderBy: { issuedAt: 'desc' },

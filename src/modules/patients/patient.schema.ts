@@ -22,6 +22,8 @@ export const updatePatientSchema = z
       .nullable(),
     emergencyContactName: z.string().trim().max(150).nullable(),
     emergencyContactPhone: phoneSchema.nullable(),
+    emergencyContactRelation: z.string().trim().min(1).max(50).nullable(),
+    heightCm: z.number().int().min(40).max(260).nullable(),
     // Patient-entered blood group is stored as unverified.
     bloodGroup: z.enum(['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-']).nullable(),
   })
@@ -65,3 +67,18 @@ export const grantConsentSchema = z
     version: z.string().trim().min(1).max(20),
   })
   .strict();
+
+// ── Family members the account holder books for ──
+
+const familyFields = {
+  fullName: z.string().trim().min(2).max(150),
+  relation: z.string().trim().min(2).max(50),
+  dateOfBirth: isoDate.refine((value) => new Date(value) <= new Date(), 'Date of birth cannot be in the future').nullable(),
+  sex: z.string().trim().max(30).nullable(),
+};
+
+export const createFamilyMemberSchema = z
+  .object({ ...familyFields, dateOfBirth: familyFields.dateOfBirth.optional(), sex: familyFields.sex.optional() })
+  .strict();
+
+export const updateFamilyMemberSchema = z.object(familyFields).partial().strict();

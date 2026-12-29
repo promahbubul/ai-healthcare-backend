@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { emailSchema, paginationQuery, passwordSchema, phoneSchema, uuidParam } from '../../common/validation/common.schema.js';
 import { parse } from '../../common/validation/parse.js';
 import { authenticate, requireAuth } from '../../middlewares/authenticate.js';
-import { authorize } from '../../middlewares/authorize.js';
+import { actsAs } from '../../middlewares/authorize.js';
+import { adminGate, roleAdminRouter } from '../roles/role.routes.js';
 import { aiAdminRouter } from '../ai/ai.routes.js';
 import { clinicAdminRouter } from '../clinics/clinic.routes.js';
 import { listAuditLogs, recordAudit } from '../audit-logs/audit-log.service.js';
@@ -12,8 +13,13 @@ import { deletionAdminRouter } from '../privacy/privacy.routes.js';
 import { SERIES_METRICS, summary, timeSeries, toCsv } from '../reports/report.service.js';
 import { supportStaffRouter } from '../support/support.routes.js';
 import { paymentAdminRouter } from '../payments/payment.routes.js';
+import { specialtyAdminRouter } from '../specialties/specialty.routes.js';
+import { templateAdminRouter } from '../notification-templates/template.routes.js';
+import { settingsAdminRouter } from '../settings/settings.routes.js';
 import { isValidTimeZone } from '../../common/utils/time.js';
 import * as service from './admin.service.js';
+import { prisma } from '../../database/prisma.js';
+import { AppError } from '../../common/errors/app-error.js';
 import { checkCredential, credentialDownloadUrl } from '../doctors/credential.service.js';
 import { credentialUploadSchema } from '../doctors/doctor.schema.js';
 import { completeDocumentUpload, documentDownloadUrl, parseDocumentKind, startDocumentUpload } from '../doctors/verification-documents.service.js';
@@ -63,6 +69,10 @@ const reviewDoctorSchema = z
     path: ['notes'],
   });
 
+const verificationsQuery = paginationQuery.extend({
+  status: z.enum(['PENDING', 'APPROVED', 'REJECTED']).optional(),
+});
+
 const auditQuery = paginationQuery.extend({
   actorId: z.uuid().optional(),
   action: z.string().trim().max(100).optional(),
@@ -99,15 +109,19 @@ const seriesQuery = periodQuery.extend({
 
 export const adminRouter = Router();
 
-adminRouter.use(authenticate);
-// Support staff work tickets only; everything after this needs ADMIN.
-adminRouter.use('/support', authorize('ADMIN', 'SUPPORT'), supportStaffRouter);
-adminRouter.use(authorize('ADMIN'));
+// Staff only (ADMIN or SUPPORT, with two-factor sign-in when required), then the permission
+// each part needs: ADMIN has all of them, SUPPORT what an admin gave it (Admin → Roles).
+adminRouter.use(authenticate, adminGate);
+adminRouter.use('/support', supportStaffRouter);
+adminRouter.use('/roles', roleAdminRouter);
 adminRouter.use('/ai', aiAdminRouter);
 adminRouter.use('/clinics', clinicAdminRouter);
 adminRouter.use('/feature-flags', featureFlagAdminRouter);
 adminRouter.use('/deletion-requests', deletionAdminRouter);
 adminRouter.use('/payments', paymentAdminRouter);
+adminRouter.use('/specialties', specialtyAdminRouter);
+adminRouter.use('/notification-templates', templateAdminRouter);
+adminRouter.use('/settings', settingsAdminRouter);
 
 adminRouter.get('/overview', async (_req: Request, res: Response) => {
   res.json({ success: true, data: await service.overview() });
@@ -163,6 +177,11 @@ adminRouter.get('/reports/timeseries', async (req: Request, res: Response) => {
 adminRouter.patch('/users/:id/status', async (req: Request, res: Response) => {
   const { id } = parse(uuidParam, req.params);
   const body = parse(setStatusSchema, req.body);
+  // only an administrator may suspend another staff member
+  if (!actsAs(requireAuth(req), 'ADMIN')) {
+    const staff = await prisma.userRole.count({ where: { userId: id, role: { in: ['ADMIN', 'SUPPORT'] } } });
+    if (staff) throw AppError.forbidden('Only an administrator can change a staff account', 'PERMISSION_REQUIRED');
+  }
   await service.setUserStatus(requireAuth(req).userId, id, body.status, body.reason, req.ip);
   res.json({ success: true, message: 'User status updated' });
 });
@@ -176,6 +195,12 @@ adminRouter.post('/doctors', async (req: Request, res: Response) => {
 adminRouter.get('/doctors/pending', async (req: Request, res: Response) => {
   const pagination = parse(paginationQuery, req.query);
   res.json({ success: true, data: await service.listPendingDoctors(pagination) });
+});
+
+// Applications by status (PENDING, APPROVED, REJECTED; all when omitted), with papers and decisions.
+adminRouter.get('/doctors/verifications', async (req: Request, res: Response) => {
+  const { page, pageSize, status } = parse(verificationsQuery, req.query);
+  res.json({ success: true, data: await service.listVerifications(status, { page, pageSize }) });
 });
 
 adminRouter.post('/doctors/:id/verify', async (req: Request, res: Response) => {

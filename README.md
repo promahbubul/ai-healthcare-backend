@@ -106,7 +106,8 @@ two-factor: `POST mfa/verify` (second login step); authenticated: `GET mfa/statu
 `GET/POST/DELETE deletion-request`
 
 **Patients** `/api/v1/patients` (PATIENT): `GET/PATCH me`,
-`POST/DELETE me/allergies`, `me/conditions`, `GET/POST/DELETE me/medications`
+`POST/DELETE me/allergies`, `me/conditions`, `GET/POST/DELETE me/medications`;
+family: `GET/POST me/family`, `PATCH/DELETE me/family/:id` (book with `familyMemberId`)
 
 **Doctors** `/api/v1/doctors`: `GET /` (search verified doctors), `GET /:id`,
 `GET /:id/availability?from=YYYY-MM-DD&days=7`;
@@ -139,7 +140,8 @@ DOCTOR: `GET shared-with-me?patientId=`; owner or shared doctor: `GET /:id`, `GE
 
 **AI assistant** `/api/v1/ai` (PATIENT): `GET/POST/DELETE consent`,
 `POST/GET conversations`, `GET conversations/:id/messages`, `POST conversations/:id/messages`,
-`POST conversations/:id/archive|unarchive`, `DELETE conversations/:id`, `POST messages/:id/feedback`;
+`POST conversations/:id/archive|unarchive`, `DELETE conversations/:id`, `POST messages/:id/feedback`,
+`POST messages/:id/report` (report an unsafe answer: opens an AI incident);
 care tools: `POST triage`, `POST doctor-match`, `POST medicines/check`, `POST medicines/explain`
 
 **Health metrics** `/api/v1/health-metrics`: `GET types`; PATIENT: `POST /`, `GET /?type=&from=&to=`,
@@ -149,14 +151,16 @@ DOCTOR (around an appointment): `GET patients/:patientId`, `POST patients/:patie
 **Medication reminders** `/api/v1/medication-reminders` (PATIENT): `GET /`, `POST /`, `PATCH /:id`,
 `DELETE /:id`, `GET schedule?date=`, `POST /:id/logs`, `GET adherence?days=7`
 
-**Notifications** `/api/v1/notifications`: `GET /?unreadOnly=true`, `POST /:id/read`, `POST read-all`,
+**Medicines** `/api/v1/medicines` (signed in): `GET search?q=` (brands and generics, 2+ letters), `GET /:id` (a generic)
+
+**Notifications** `/api/v1/notifications`: `GET /?unreadOnly=true`, `POST /:id/read`, `DELETE /:id`, `POST read-all`,
 `GET/POST devices`, `POST devices/unregister`, `GET/PUT preferences`
 
-**Specialties** `/api/v1/specialties`: `GET /`; ADMIN: `POST /`
+**Specialties** `/api/v1/specialties`: `GET /` (active only); ADMIN: `POST /`
 
 **Support** `/api/v1/support` (any signed-in user): `POST/GET tickets`, `GET tickets/:id`, `POST tickets/:id/messages`
 
-**Config** `GET /api/v1/config` (public): feature flags for the apps
+**Config** `GET /api/v1/config` (public): feature flags and support contact settings for the apps
 
 **Admin** `/api/v1/admin` (ADMIN): `GET overview`, `GET users`, `GET users/:id`,
 `PATCH users/:id/status`, `PUT users/:id/roles`, `GET doctors/pending`, `POST doctors/:id/verify`, `GET audit-logs`;
@@ -172,7 +176,14 @@ payments: `GET/PUT payments/commission`, `GET payments?status=&doctorId=&from=&t
 AI review: `GET ai/review-queue`, `POST ai/messages/:id/view`, `POST ai/messages/:id/review`;
 ADMIN or SUPPORT: `GET support/tickets`, `GET/PATCH support/tickets/:id`, `POST support/tickets/:id/messages`;
 knowledge base: `GET/POST ai/sources`, `GET/PATCH ai/sources/:id`, `POST ai/sources/:id/approve`,
-`POST ai/sources/:id/retire`, `POST ai/search-preview`
+`POST ai/sources/:id/retire`, `POST ai/search-preview`;
+`GET doctors/verifications?status=` (all applications, any status);
+AI incidents: `GET/POST ai/incidents`, `PATCH ai/incidents/:id`;
+specialties: `GET/POST specialties`, `PATCH/DELETE specialties/:id` (with doctor counts, `isActive`);
+notification texts: `GET notification-templates`, `PUT notification-templates/:key`, `POST notification-templates/:key/reset`;
+`GET/PATCH settings` (support email/phone, emergency hotline; enforced rules read-only);
+roles: `GET roles`, `PATCH roles/:id` (permissions of SUPPORT), `GET roles/me`.
+`GET overview` also returns totals and 14 days of appointments and sign-ups.
 
 **Health**: `GET /health`, `GET /health/ready`
 
@@ -378,7 +389,10 @@ The admin web dashboard (plan section 13, a separate React app) uses these APIs.
 - **Roles**: `PUT /admin/users/:id/roles` grants or removes `ADMIN` / `SUPPORT`
   with a reason. Admins cannot change their own roles, and the last active admin
   cannot be removed. The user is signed out everywhere so new roles apply at once.
-- **Support staff** (`SUPPORT`) reach only `/admin/support/*`. They see the
+- **Staff permissions**: `ADMIN` has every permission and cannot be changed. An admin
+  chooses which dashboard areas `SUPPORT` may use (`PATCH /admin/roles/SUPPORT`);
+  managing roles stays admin-only, and any admin path without a rule is admin-only.
+- **Support staff** (`SUPPORT`) reach only `/admin/support/*` unless granted more. They see the
   requester's contact details and, for disputes, the appointment's time, status
   and fee, never visit reasons, notes or other health data.
 - **Support tickets**: users open tickets (optionally about their own

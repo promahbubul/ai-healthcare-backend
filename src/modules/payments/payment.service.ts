@@ -413,9 +413,14 @@ async function refundNotSeen(now: Date) {
 
 // ─────────────────────────── Views ───────────────────────────
 
-/** The payment an appointment shows: the paid one if any, otherwise the latest attempt. */
+/**
+ * The payment an appointment shows: the one that holds the money (paid, or being refunded)
+ * if any, otherwise the latest attempt. A refunded attempt (a risky or late payment sent
+ * back) must not hide a newer attempt the patient still has to pay.
+ */
 export function pickPayment<T extends { status: PaymentStatus; createdAt: Date }>(payments: T[]): T | null {
-  return payments.find((p) => ANSWERED.includes(p.status)) ?? [...payments].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0] ?? null;
+  const latest = [...payments].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  return latest.find((p) => p.status === 'SUCCEEDED' || p.status === 'REFUND_PENDING') ?? latest[0] ?? null;
 }
 
 export const appointmentPaymentSelect = {
