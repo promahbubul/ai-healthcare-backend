@@ -351,6 +351,72 @@ export async function listShares(auth: AuthContext, id: string) {
   }));
 }
 
+/** Consent management: every doctor who can see any of the patient's records now, with which records. */
+export async function listMyShares(auth: AuthContext) {
+  const patientId = await getPatientIdForUser(auth.userId);
+  const shares = await prisma.recordShare.findMany({
+    where: { record: { patientId, status: 'AVAILABLE' }, ...activeShareWhere() },
+    orderBy: { createdAt: 'desc' },
+    select: {
+      id: true,
+      createdAt: true,
+      expiresAt: true,
+      record: { select: { id: true, title: true, recordType: true } },
+      sharedWith: {
+        select: {
+          id: true,
+          fullName: true,
+          doctorProfile: { select: { id: true, specialties: { select: { specialty: { select: { name: true } } }, take: 1 } } },
+        },
+      },
+    },
+  });
+  const byDoctor = new Map<
+    string,
+    {
+      doctor: { id: string | null; fullName: string; specialty: string | null };
+      since: Date;
+      records: { shareId: string; recordId: string; title: string; recordType: string; expiresAt: Date | null; createdAt: Date }[];
+    }
+  >();
+  for (const s of shares) {
+    const key = s.sharedWith.id;
+    const entry = byDoctor.get(key) ?? {
+      doctor: {
+        id: s.sharedWith.doctorProfile?.id ?? null,
+        fullName: s.sharedWith.fullName,
+        specialty: s.sharedWith.doctorProfile?.specialties[0]?.specialty.name ?? null,
+      },
+      since: s.createdAt,
+      records: [],
+    };
+    if (s.createdAt < entry.since) entry.since = s.createdAt;
+    entry.records.push({ shareId: s.id, recordId: s.record.id, title: s.record.title, recordType: s.record.recordType, expiresAt: s.expiresAt, createdAt: s.createdAt });
+    byDoctor.set(key, entry);
+  }
+  return [...byDoctor.values()];
+}
+
+/** Consent management: stop sharing every record with one doctor at once. */
+export async function revokeDoctorShares(auth: AuthContext, doctorId: string, ip?: string) {
+  const patientId = await getPatientIdForUser(auth.userId);
+  const doctor = await prisma.doctorProfile.findUnique({ where: { id: doctorId }, select: { userId: true } });
+  if (!doctor) throw AppError.notFound('Doctor');
+  const active = await prisma.recordShare.findMany({
+    where: { sharedWithUserId: doctor.userId, record: { patientId }, ...activeShareWhere() },
+    select: { id: true, recordId: true },
+  });
+  if (!active.length) return { revoked: 0 };
+  const now = new Date();
+  await prisma.$transaction(async (tx) => {
+    await tx.recordShare.updateMany({ where: { id: { in: active.map((s) => s.id) } }, data: { revokedAt: now } });
+    for (const s of active) {
+      await recordAudit({ actorId: auth.userId, action: 'RECORD_SHARE_REVOKED', resourceType: RESOURCE, resourceId: s.recordId, ip, metadata: { doctorId } }, tx);
+    }
+  });
+  return { revoked: active.length };
+}
+
 export async function revokeShare(auth: AuthContext, id: string, shareId: string, ip?: string) {
   await loadForUser(auth, id, false);
   const { count } = await prisma.recordShare.updateMany({

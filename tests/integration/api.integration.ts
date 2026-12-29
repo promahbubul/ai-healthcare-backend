@@ -926,6 +926,25 @@ r = await call('DELETE', `/medical-records/${rec.recordId}/share/${shareId}`, { 
 check('DELETE /medical-records/:id/share/:shareId', ok(r, 204), r.body);
 r = await call('GET', `/medical-records/${rec.recordId}`, { token: D.token });
 check('doctor loses access after the share is revoked (404)', r.status === 404, r.body);
+r = await call('POST', `/medical-records/${rec.recordId}/share`, { token: P.token, body: { doctorId, expiresInDays: 30 } });
+check('share again', ok(r, 201), r.body);
+r = await call('GET', '/medical-records/shares', { token: P.token });
+{
+  const entry = (r.body?.data ?? []).find((e: { doctor: { id: string } }) => e.doctor.id === doctorId);
+  check(
+    'GET /medical-records/shares (consent management: by doctor, with records)',
+    ok(r) && entry && entry.records.some((x: { recordId: string }) => x.recordId === rec.recordId),
+    r.body,
+  );
+}
+r = await call('GET', '/medical-records/shares', { token: S.token });
+check("another patient does not see this patient's shares", ok(r) && !JSON.stringify(r.body).includes(rec.recordId), r.body);
+r = await call('POST', '/medical-records/shares/revoke', { token: P.token, body: { doctorId } });
+check('POST /medical-records/shares/revoke (all records, one doctor)', ok(r) && r.body.data.revoked >= 1, r.body);
+r = await call('GET', `/medical-records/${rec.recordId}`, { token: D.token });
+check('doctor loses access after revoke-all (404)', r.status === 404, r.body);
+r = await call('POST', '/medical-records/shares/revoke', { token: D.token, body: { doctorId } });
+check('a doctor cannot use revoke-all (403)', r.status === 403, r.body);
 r = await call('DELETE', `/medical-records/${rec.recordId}`, { token: P.token });
 check('DELETE /medical-records/:id', ok(r, 204), r.body);
 r = await call('GET', `/medical-records/${rec.recordId}`, { token: P.token });

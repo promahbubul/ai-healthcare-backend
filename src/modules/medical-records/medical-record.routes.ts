@@ -38,6 +38,16 @@ medicalRecordRouter.post('/upload-signature', authorize('PATIENT'), async (req: 
   res.status(201).json({ success: true, data: await service.startUpload(requireAuth(req).userId, body, req.ip) });
 });
 
+// Consent management: who can see the patient's records, across all records (before the /:id routes).
+medicalRecordRouter.get('/shares', authorize('PATIENT'), async (req: Request, res: Response) => {
+  res.json({ success: true, data: await service.listMyShares(requireAuth(req)) });
+});
+
+medicalRecordRouter.post('/shares/revoke', authorize('PATIENT'), async (req: Request, res: Response) => {
+  const { doctorId } = parse(z.object({ doctorId: z.uuid() }).strict(), req.body);
+  res.json({ success: true, data: await service.revokeDoctorShares(requireAuth(req), doctorId, req.ip) });
+});
+
 medicalRecordRouter.get('/', authorize('PATIENT'), async (req: Request, res: Response) => {
   const query = parse(listRecordsQuery, req.query);
   res.json({ success: true, data: await service.listMine(requireAuth(req).userId, query) });
