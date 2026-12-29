@@ -355,6 +355,8 @@ r = await call('PUT', `/appointments/${a1}/video/link`, { token: D.token, body: 
 check('PUT /appointments/:id/video/link (doctor) → saved, tidied', ok(r) && r.body.data.joinUrl === 'https://meet.google.com/abc-defg-hij' && r.body.data.ready === true, r.body);
 r = await call('PUT', `/appointments/${a1}/video/link`, { token: P.token, body: { joinUrl: 'https://meet.google.com/zzz-zzzz-zzz' } });
 check('patient cannot set the link', r.status === 403, r.body);
+r = await call('GET', `/appointments/${a1}/video`, { token: P.token });
+check('patient sees it is their turn (now serving = own serial)', ok(r) && r.body.data.ready === true && r.body.data.queue?.serial >= 1 && r.body.data.queue.nowServing === r.body.data.queue.serial, r.body);
 r = await call('POST', `/appointments/${a1}/video/join`, { token: P.token });
 check('patient joins the doctor’s meeting', ok(r) && r.body.data.joinUrl === 'https://meet.google.com/abc-defg-hij', r.body);
 r = await call('PUT', `/appointments/${a1}/video/email`, { token: P.token, body: { email: 'Other.Patient@Example.com' } });

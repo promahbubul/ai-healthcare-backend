@@ -1,4 +1,5 @@
-import type { AppointmentStatus } from '../../generated/prisma/enums.js';
+import { localDateOf } from '../../common/utils/time.js';
+import type { AppointmentStatus, AppointmentType } from '../../generated/prisma/enums.js';
 import { SchedulingPolicy } from '../scheduling/scheduling.policy.js';
 
 export type Actor = 'PATIENT' | 'DOCTOR' | 'ADMIN';
@@ -28,6 +29,9 @@ interface AppointmentState {
   startsAt: Date;
   endsAt: Date;
   rescheduleCount: number;
+  /** online visits run as a queue (see video.rules): they may start any time that day */
+  type?: AppointmentType;
+  timezone?: string;
 }
 
 export interface Denial {
@@ -112,6 +116,13 @@ export function checkAction(
     case 'start':
       if (actor !== 'DOCTOR') return notYours('Only the doctor can start the consultation');
       if (s !== 'CONFIRMED' && s !== 'CHECKED_IN') return badStatus('start');
+      if (appt.type === 'ONLINE' && appt.timezone) {
+        // The doctor calls online patients one by one, often ahead of the booked time.
+        if (localDateOf(now, appt.timezone) < localDateOf(appt.startsAt, appt.timezone)) {
+          return notNow('An online consultation can start on the day of the visit');
+        }
+        return null;
+      }
       if (minutesToStart > SchedulingPolicy.START_EARLY_MINUTES) {
         return notNow(`A consultation can start at most ${SchedulingPolicy.START_EARLY_MINUTES} minutes early`);
       }

@@ -188,7 +188,12 @@ Online appointments happen on Google Meet. **The doctor makes the meeting in the
 - **Booking** an `ONLINE` appointment requires `videoEmail`. This is the Google account the patient will join with.
   - The patient can change it until the visit is over (`PUT /appointments/:id/video/email`).
   - The doctor sees it, to know whom to let in.
-- **The doctor gives the link** with `PUT /appointments/:id/video/link { joinUrl }`. This works from 15 minutes before the visit, once the appointment is confirmed.
+- **Online visits run as a queue.** Patients are numbered in booking order for that doctor and day. Cancelled ones are left out.
+  - The doctor sees them one by one and sends each the link when it is their turn.
+  - Waiting patients see their serial, who is being seen now, and how many are ahead. They see numbers only, never names.
+  - An online consultation can therefore start any time on the day of the visit, not only 15 minutes before.
+- **The doctor gives the link** with `PUT /appointments/:id/video/link { joinUrl }`. This works on the day of the visit, once the appointment is confirmed.
+  - The doctor's view has `next` (the next patient still waiting) and `lastLink` (today's latest link), so the next patient can be sent into the same meeting.
   - The doctor creates the meeting in Meet first, then gives its link.
   - Only Meet links are accepted (`https://meet.google.com/xxx-xxxx-xxx`). A pasted `?authuser=…` or a bare code is tidied.
   - Giving the link notifies the patient. The doctor can replace it.
@@ -197,7 +202,7 @@ Online appointments happen on Google Meet. **The doctor makes the meeting in the
   - The doctor is the host.
   - People who are not invited have to ask to join, and only the host can let them in.
   - The app shows the doctor the patient's email so they admit only that person. The doctor can also add it with "Add people" in Meet, which lets the patient in directly.
-- `GET /appointments/:id/video` shows the state (`ready`, `opensAt`, `blockedBy`).
+- `GET /appointments/:id/video` shows the state (`ready`, `opensAt`, `blockedBy`, `queue: { serial, total, nowServing, ahead }`).
   - The patient sees their own email.
   - The doctor sees the patient's email and the link.
   - Appointment views have `video: { ready }` for online visits.

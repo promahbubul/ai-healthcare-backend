@@ -3,12 +3,25 @@ import { prisma } from '../../database/prisma.js';
 import type { AuthContext } from '../../types/express.js';
 import { recordAudit } from '../audit-logs/audit-log.service.js';
 import { notify } from '../notifications/notification.service.js';
-import { callOpensAt, doctorJoinDenial, EMAIL_STATUSES, normalizeEmail, parseMeetLink, patientJoinDenial, type Denial } from './video.rules.js';
+import { addDays, localDateOf, zonedTimeToUtc } from '../../common/utils/time.js';
+import {
+  callOpensAt,
+  doctorJoinDenial,
+  EMAIL_STATUSES,
+  nextInQueue,
+  normalizeEmail,
+  parseMeetLink,
+  patientJoinDenial,
+  queuePosition,
+  type Denial,
+} from './video.rules.js';
 
 /**
- * Video visits on Google Meet. The doctor makes the meeting in their own Google
- * account and gives the link here; they host it and let in only the patient
- * (the email the patient gave at booking). The patient gets the link once given.
+ * Video visits on Google Meet, run as a queue. The doctor makes the meeting in
+ * their own Google account, sees patients one by one in booking order, and sends
+ * the link to each when it is their turn; they host it and let in only that
+ * patient (the email given at booking). Waiting patients see their serial and
+ * which serial is being seen now.
  */
 
 const RESOURCE = 'appointment';
@@ -18,6 +31,8 @@ const select = {
   type: true,
   status: true,
   startsAt: true,
+  timezone: true,
+  doctorId: true,
   patient: { select: { userId: true } },
   doctor: { select: { userId: true } },
   videoMeeting: true,
@@ -39,10 +54,40 @@ const raise = (d: Denial | null) => {
   if (d) throw new AppError(d.statusCode, d.code, d.message);
 };
 
-function view(row: Row, actor: Actor) {
+/** The doctor's online visits on this visit's day, in booking order. */
+async function dayQueue(row: Row) {
+  const day = localDateOf(row.startsAt, row.timezone);
+  const rows = await prisma.appointment.findMany({
+    where: {
+      doctorId: row.doctorId,
+      type: 'ONLINE',
+      status: { not: 'CANCELLED' },
+      startsAt: { gte: zonedTimeToUtc(day, '00:00', row.timezone), lt: zonedTimeToUtc(addDays(day, 1), '00:00', row.timezone) },
+    },
+    orderBy: [{ startsAt: 'asc' }, { createdAt: 'asc' }],
+    select: {
+      id: true,
+      status: true,
+      patient: { select: { user: { select: { fullName: true } } } },
+      videoMeeting: { select: { joinUrl: true, linkSetAt: true } },
+    },
+  });
+  return rows.map((r) => ({
+    id: r.id,
+    status: r.status,
+    hasLink: !!r.videoMeeting?.joinUrl,
+    linkSetAt: r.videoMeeting?.linkSetAt ?? null,
+    joinUrl: r.videoMeeting?.joinUrl ?? null,
+    patientName: r.patient.user.fullName,
+  }));
+}
+
+async function view(row: Row, actor: Actor) {
   const vm = row.videoMeeting;
   const ready = !!vm?.joinUrl;
   const denial = actor === 'DOCTOR' ? doctorJoinDenial(row) : patientJoinDenial(row, ready);
+  const queue = row.type === 'ONLINE' ? await dayQueue(row) : [];
+  const position = queuePosition(queue, row.id);
   return {
     appointmentId: row.id,
     online: row.type === 'ONLINE',
@@ -51,10 +96,22 @@ function view(row: Row, actor: Actor) {
     opensAt: callOpensAt(row),
     /** why joining (or, for the doctor, giving the link) is not possible now, or null */
     blockedBy: denial?.code ?? null,
-    ...(actor === 'PATIENT'
-      ? { email: vm?.patientEmail ?? null }
-      : // The doctor needs the patient's email to know whom to let in.
-        { patientEmail: vm?.patientEmail ?? null, joinUrl: vm?.joinUrl ?? null }),
+    /** serial numbers only: patients never see each other's names */
+    queue: position,
+    ...(actor === 'PATIENT' ? { email: vm?.patientEmail ?? null } : doctorExtras(row, queue)),
+  };
+}
+
+/** The doctor also gets whom to let in, the next patient, and today's link to reuse. */
+function doctorExtras(row: Row, queue: Awaited<ReturnType<typeof dayQueue>>) {
+  const next = nextInQueue(queue, row.id);
+  const latest = queue.filter((e) => e.joinUrl && e.linkSetAt).sort((a, b) => b.linkSetAt!.getTime() - a.linkSetAt!.getTime())[0];
+  return {
+    patientEmail: row.videoMeeting?.patientEmail ?? null,
+    joinUrl: row.videoMeeting?.joinUrl ?? null,
+    next: next ? { appointmentId: next.id, serial: next.serial, patientName: queue.find((e) => e.id === next.id)!.patientName } : null,
+    /** the link sent most recently today, to send the next patient into the same meeting */
+    lastLink: latest?.joinUrl ?? null,
   };
 }
 
@@ -82,7 +139,7 @@ export async function setLink(auth: AuthContext, id: string, link: string, ip?: 
       { actorId: auth.userId, action: vm.joinUrl ? 'VIDEO_LINK_CHANGED' : 'VIDEO_LINK_SET', resourceType: RESOURCE, resourceId: row.id, ip },
       tx,
     );
-    await notify(tx, row.patient.userId, 'VIDEO_CALL_READY', 'Your doctor is ready', 'Open the app to join the video call.', { appointmentId: row.id });
+    await notify(tx, row.patient.userId, 'VIDEO_CALL_READY', 'It is your turn', 'Your doctor is ready. Open the app to join the video call.', { appointmentId: row.id });
   });
   return getVideo(auth, id);
 }
