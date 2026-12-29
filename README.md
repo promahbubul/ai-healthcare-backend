@@ -98,7 +98,7 @@ test emails in the collection variables; tokens and ids are saved automatically 
 
 **Auth** `/api/v1/auth`: `POST register`, `verify-otp`, `resend-otp`, `login`,
 `refresh`, `forgot-password`, `reset-password`; authenticated: `GET me`,
-`POST logout`, `logout-all`, `change-password`, `GET sessions`, `DELETE sessions/:id`;
+`POST logout`, `logout-all`, `change-password`, `accept-terms`, `GET sessions`, `DELETE sessions/:id`;
 two-factor: `POST mfa/verify` (second login step); authenticated: `GET mfa/status`,
 `POST mfa/setup`, `mfa/enable`, `mfa/disable`, `mfa/recovery-codes`
 
@@ -111,7 +111,11 @@ two-factor: `POST mfa/verify` (second login step); authenticated: `GET mfa/statu
 **Doctors** `/api/v1/doctors`: `GET /` (search verified doctors), `GET /:id`,
 `GET /:id/availability?from=YYYY-MM-DD&days=7`;
 DOCTOR: `GET/PATCH me`, `POST apply`, `GET/PUT me/availability`,
-`GET/POST me/time-off`, `DELETE me/time-off/:id`, `GET me/appointments?date=&scope=&status=`
+`GET/POST me/time-off`, `DELETE me/time-off/:id`, `GET me/appointments?date=&scope=&status=`,
+`POST me/credential-document`, `POST me/credential-document/complete` (certificate upload);
+`POST me/documents/:kind`, `POST me/documents/:kind/complete` (any paper: `bmdc-certificate`,
+`nid-front`, `nid-back`, `specialist-degree`);
+any signed-in user: `GET /:id/reviews`
 
 **Appointments** `/api/v1/appointments`:
 PATIENT: `POST holds`, `DELETE holds/:id`, `POST /` (book), `GET /?scope=upcoming|past|all`;
@@ -119,6 +123,10 @@ participants: `GET /:id`, `PATCH /:id/reschedule`, `POST /:id/cancel`, `POST /:i
 doctor: `POST /:id/confirm`, `/:id/start`, `/:id/complete`, `/:id/no-show`, `/:id/notes`
 
 doctor: `POST /:id/prescriptions` (create draft)
+
+AI care tools on an appointment: `GET /:id/intake`, PATIENT `POST /:id/intake`, `POST /:id/intake/answers`;
+`GET /:id/visit-summary`, DOCTOR `POST /:id/visit-summary/generate`, `PATCH /:id/visit-summary`,
+`POST /:id/visit-summary/publish`; PATIENT `GET/POST /:id/review`
 
 **Medical records** `/api/v1/medical-records`:
 PATIENT: `POST upload-signature`, `POST /:id/complete-upload`, `GET /`, `PATCH /:id`, `DELETE /:id`,
@@ -130,7 +138,8 @@ DOCTOR: `GET shared-with-me?patientId=`; owner or shared doctor: `GET /:id`, `GE
 
 **AI assistant** `/api/v1/ai` (PATIENT): `GET/POST/DELETE consent`,
 `POST/GET conversations`, `GET conversations/:id/messages`, `POST conversations/:id/messages`,
-`POST conversations/:id/archive|unarchive`, `DELETE conversations/:id`, `POST messages/:id/feedback`
+`POST conversations/:id/archive|unarchive`, `DELETE conversations/:id`, `POST messages/:id/feedback`;
+care tools: `POST triage`, `POST doctor-match`, `POST medicines/check`, `POST medicines/explain`
 
 **Health metrics** `/api/v1/health-metrics`: `GET types`; PATIENT: `POST /`, `GET /?type=&from=&to=`,
 `GET summary`, `GET series?type=&from=&to=&timezone=`, `DELETE /:id`;
@@ -150,6 +159,9 @@ DOCTOR (around an appointment): `GET patients/:patientId`, `POST patients/:patie
 
 **Admin** `/api/v1/admin` (ADMIN): `GET overview`, `GET users`, `GET users/:id`,
 `PATCH users/:id/status`, `PUT users/:id/roles`, `GET doctors/pending`, `POST doctors/:id/verify`, `GET audit-logs`;
+`POST doctors/:id/credential-check`, `GET doctors/:id/credential-document`;
+`POST doctors` (add a doctor in person), `POST doctors/:id/documents/:kind` (+ `/complete`), `GET doctors/:id/documents/:kind`;
+`GET reviews?status=&minRisk=&doctorId=`, `POST reviews/:id/moderate`;
 `GET appointments`, `GET appointments/:id`; `GET reports/summary?from=&to=`,
 `GET reports/timeseries?metric=&from=&to=&format=json|csv`;
 `GET feature-flags`, `PUT/DELETE feature-flags/:key`;
@@ -160,6 +172,28 @@ knowledge base: `GET/POST ai/sources`, `GET/PATCH ai/sources/:id`, `POST ai/sour
 `POST ai/sources/:id/retire`, `POST ai/search-preview`
 
 **Health**: `GET /health`, `GET /health/ready`
+
+## Doctor onboarding
+
+Two ways in, one review:
+
+- **The doctor applies in the app**: registers as a doctor, `POST /doctors/apply`
+  (with `isSpecialist` and `specialistDegree` if they claim one), then uploads the papers.
+- **An admin adds them in person**: `POST /admin/doctors` with the doctor's phone and a
+  temporary password. The account is active but `mustChangePassword` is set: until the
+  doctor changes it (`POST /auth/change-password`), every endpoint except `/auth/me`,
+  `/auth/change-password` and logout answers `403 PASSWORD_CHANGE_REQUIRED`. Next, since
+  the doctor never saw the terms, `mustAcceptTerms` keeps everything else closed with
+  `403 TERMS_ACCEPTANCE_REQUIRED` until they `POST /auth/accept-terms` with the current
+  version (`termsVersion` in `GET /auth/me`; an older one is `409 TERMS_OUTDATED`). The
+  acceptance is audited as `AUTH_TERMS_ACCEPTED`. The admin uploads the papers they were shown through `/admin/doctors/:id/documents/:kind`.
+
+Either way the application is `PENDING` and `POST /admin/doctors/:id/verify` will not approve
+it (`409 DOCUMENTS_MISSING`) until these papers are uploaded and passed the file check:
+the BMDC registration certificate, the national ID card front and back, and, for a
+specialist, the specialist degree certificate. `GET /doctors/me` and `GET /admin/doctors/pending`
+list each paper with `documents` and `missingDocuments`. The papers are private storage keys;
+admins open them through short-lived URLs, and each opening is audited.
 
 ## Appointment scheduling
 
@@ -410,6 +444,46 @@ for development and tests; refused in production), or `disabled`.
 replies, and approve the knowledge base content. The knowledge base starts empty.
 For semantic search (synonyms, mixed-language questions), the `Retriever`
 interface can be backed by a vector database plus an embedding model.
+
+## AI care tools
+
+Eight features built on the same rules as the assistant: red flags are checked
+by code before any model call, patient data goes to the model only with the
+patient's AI consent, contact details are removed first, health facts shown to
+patients must be backed by a word-for-word quote from an approved source, and
+`ai_audit_events` keeps metadata only. Code is in
+[src/modules/ai-tools/](src/modules/ai-tools/), plus doctor matching and
+certificate reading in [src/modules/doctors/](src/modules/doctors/) and reviews in
+[src/modules/reviews/](src/modules/reviews/).
+
+| # | Feature | Endpoint | What the AI does | What it never does |
+|---|---|---|---|---|
+| 1 | Symptom triage | `POST /ai/triage` | Picks 1-3 specialties **from the database list** and an urgency (EMERGENCY / URGENT / SOON / ROUTINE) | Diagnose or suggest medicines. Names outside the list are dropped. |
+| 2 | Medicine check | `POST /ai/medicines/check` | Looks for interactions using approved drug passages | Say a combination is safe. Allergy-by-class and duplicate checks are fixed rules ([medicine-rules.ts](src/modules/ai-tools/medicine-rules.ts)) and run without the AI. Findings without a verified quote are returned separately as `unverifiedConcerns`. |
+| 3 | Medicine guide | `POST /ai/medicines/explain` | Explains use, side effects and precautions in Bangla, from approved passages | Give or change a dose. The doctor's dose (`1+0+1`, `BD`, `½+0+½`...) is explained by fixed rules ([dosage.ts](src/modules/ai-tools/dosage.ts)). |
+| 4 | Pre-visit intake | `POST /appointments/:id/intake`, `.../answers` | Asks 3-6 follow-up questions, then writes a summary for the doctor | Advise the patient. Allergies, medicines and conditions are read from the record, not from the AI. Without the AI, fixed questions are used. |
+| 5 | After-visit summary | `POST /appointments/:id/visit-summary/generate` | Drafts a plain-language summary from the doctor's notes | Reach the patient unreviewed: it is a `DRAFT` until the doctor publishes it. Medicines come from the issued prescription. |
+| 6 | Doctor matching | `POST /ai/doctor-match` | Only the triage step, when the patient sends symptoms | Rank doctors. Ranking is a fixed, explainable score (specialty, language, rating, availability, experience) with reason codes. |
+| 7 | Certificate check | `POST /admin/doctors/:id/credential-check` | Reads the registration number, name and details from the uploaded certificate (image or PDF) | Approve anyone. The comparison with the application is code ([credential-check.ts](src/modules/doctors/credential-check.ts)); the admin decides with `POST /admin/doctors/:id/verify`. |
+| 8 | Review screening | runs on `POST /appointments/:id/review` | Flags abusive, spam, likely fake, off-topic or identifying text | Delete a review. Flags only hold a review for an admin (`GET /admin/reviews`). |
+
+**Reviews**: one per completed appointment, within 90 days, so only real
+patients can review. Fixed signals (copied text, contact details or links, a burst
+of reviews for one doctor, a brand-new account) and the AI flags add up to a
+`riskScore`; a review is held at 40 points or on any "hold" flag
+([review-screening.ts](src/modules/reviews/review-screening.ts)). If the text
+could not be screened it is held too. Public reviews show no reviewer name.
+
+**Limits and switches**: `AI_TOOL_CALLS_PER_HOUR` (default 30 per user, separate
+from chat messages); the `ai_tools` feature flag turns all of them off at once.
+With the AI off, the medicine check still runs its rules, the intake uses fixed
+questions, and reviews with text wait for an admin.
+
+**Before launch**: a pharmacist must review the drug-class table in
+`medicine-rules.ts` (generic names only; brand names are not recognised) and add
+drug monographs to the knowledge base: without approved passages the medicine
+guide answers "no verified information" and interaction findings stay unverified.
+The certificate check cannot query the BMDC register; admins must still check it there.
 
 ## Security decisions
 

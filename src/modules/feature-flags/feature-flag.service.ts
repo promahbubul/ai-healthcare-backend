@@ -12,6 +12,11 @@ export const SERVER_FLAGS = {
     default: true,
     description: 'AI assistant answers. Turn off to stop all AI replies at once (e.g. during a safety incident).',
   },
+  ai_tools: {
+    default: true,
+    description:
+      'AI care tools: symptom triage, medicine check and guide, pre-visit intake, visit summaries, certificate reading, review screening.',
+  },
   health_tracking: { default: true, description: 'Recording health metrics.' },
   medication_reminders: { default: true, description: 'Medication reminders and dose notifications.' },
   support_tickets: { default: true, description: 'Users can open new support tickets.' },

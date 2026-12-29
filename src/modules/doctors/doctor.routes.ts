@@ -8,8 +8,12 @@ import * as appointmentService from '../appointments/appointment.service.js';
 import { availabilityQuery, createTimeOffSchema, setAvailabilitySchema } from '../scheduling/availability.schema.js';
 import * as availability from '../scheduling/availability.service.js';
 import { getPatientIdForUser } from '../patients/patient.service.js';
-import { applySchema, listDoctorsQuery, updateDoctorSchema } from './doctor.schema.js';
+import { applySchema, credentialUploadSchema, listDoctorsQuery, updateDoctorSchema } from './doctor.schema.js';
 import * as service from './doctor.service.js';
+import * as credentials from './credential.service.js';
+import * as papers from './verification-documents.service.js';
+import { paginationQuery } from '../../common/validation/common.schema.js';
+import { listDoctorReviews } from '../reviews/review.service.js';
 
 export const doctorRouter = Router();
 
@@ -30,6 +34,33 @@ doctorRouter.patch('/me', ...asDoctor, async (req: Request, res: Response) => {
 doctorRouter.post('/apply', ...asDoctor, async (req: Request, res: Response) => {
   const body = parse(applySchema, req.body);
   res.status(201).json({ success: true, data: await service.applyForVerification(requireAuth(req).userId, body, req.ip) });
+});
+
+// Certificate for the application under review (read by an admin, with AI help).
+doctorRouter.post('/me/credential-document', ...asDoctor, async (req: Request, res: Response) => {
+  const body = parse(credentialUploadSchema, req.body);
+  res.status(201).json({ success: true, data: await credentials.startCredentialUpload(requireAuth(req).userId, body, req.ip) });
+});
+
+doctorRouter.post('/me/credential-document/complete', ...asDoctor, async (req: Request, res: Response) => {
+  res.json({ success: true, data: await credentials.completeCredentialUpload(requireAuth(req).userId, req.ip) });
+});
+
+// Every paper of the application: BMDC certificate, NID front and back, specialist degree.
+// :kind is bmdc-certificate, nid-front, nid-back or specialist-degree.
+doctorRouter.post('/me/documents/:kind', ...asDoctor, async (req: Request, res: Response) => {
+  const kind = papers.parseDocumentKind(String(req.params.kind));
+  const body = parse(credentialUploadSchema, req.body);
+  const auth = requireAuth(req);
+  const doctor = await service.getOwnDoctorProfile(auth.userId);
+  res.status(201).json({ success: true, data: await papers.startDocumentUpload(auth.userId, doctor.id, kind, body, req.ip) });
+});
+
+doctorRouter.post('/me/documents/:kind/complete', ...asDoctor, async (req: Request, res: Response) => {
+  const kind = papers.parseDocumentKind(String(req.params.kind));
+  const auth = requireAuth(req);
+  const doctor = await service.getOwnDoctorProfile(auth.userId);
+  res.json({ success: true, data: await papers.completeDocumentUpload(auth.userId, doctor.id, kind, req.ip) });
 });
 
 doctorRouter.get('/me/availability', ...asDoctor, async (req: Request, res: Response) => {
@@ -79,6 +110,12 @@ doctorRouter.get('/', authenticate, async (req: Request, res: Response) => {
 doctorRouter.get('/:id', authenticate, async (req: Request, res: Response) => {
   const { id } = parse(uuidParam, req.params);
   res.json({ success: true, data: await service.getDoctor(id) });
+});
+
+doctorRouter.get('/:id/reviews', authenticate, async (req: Request, res: Response) => {
+  const { id } = parse(uuidParam, req.params);
+  const page = parse(paginationQuery, req.query);
+  res.json({ success: true, data: await listDoctorReviews(id, page) });
 });
 
 doctorRouter.get('/:id/availability', authenticate, async (req: Request, res: Response) => {

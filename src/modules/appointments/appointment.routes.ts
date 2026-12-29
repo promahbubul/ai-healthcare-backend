@@ -15,6 +15,11 @@ import {
 import { prescriptionBodySchema } from '../prescriptions/prescription.schema.js';
 import * as prescriptionService from '../prescriptions/prescription.service.js';
 import * as service from './appointment.service.js';
+import { generateSummarySchema, startIntakeSchema, submitIntakeSchema, updateSummarySchema } from '../ai-tools/ai-tools.schema.js';
+import * as intake from '../ai-tools/intake.service.js';
+import * as visitSummary from '../ai-tools/visit-summary.service.js';
+import { createReviewSchema } from '../reviews/review.schema.js';
+import * as reviews from '../reviews/review.service.js';
 
 export const appointmentRouter = Router();
 
@@ -101,4 +106,65 @@ appointmentRouter.post('/:id/notes', async (req: Request, res: Response) => {
   const { id } = parse(uuidParam, req.params);
   const body = parse(addNoteSchema, req.body);
   res.status(201).json({ success: true, data: await service.addNote(requireAuth(req), id, body.note, req.ip) });
+});
+
+// ── AI care tools on an appointment ──
+// Health content: never cached. Access per record is decided in the services.
+
+const noStore = (_req: Request, res: Response, next: () => void) => {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+};
+
+// Pre-visit intake: the patient fills it in, the appointment's doctor reads it.
+appointmentRouter.get('/:id/intake', noStore, async (req: Request, res: Response) => {
+  const { id } = parse(uuidParam, req.params);
+  res.json({ success: true, data: await intake.getIntake(requireAuth(req), id) });
+});
+
+appointmentRouter.post('/:id/intake', noStore, authorize('PATIENT'), async (req: Request, res: Response) => {
+  const { id } = parse(uuidParam, req.params);
+  const body = parse(startIntakeSchema, req.body);
+  res.status(201).json({ success: true, data: await intake.startIntake(requireAuth(req), id, body) });
+});
+
+appointmentRouter.post('/:id/intake/answers', noStore, authorize('PATIENT'), async (req: Request, res: Response) => {
+  const { id } = parse(uuidParam, req.params);
+  const body = parse(submitIntakeSchema, req.body);
+  res.json({ success: true, data: await intake.submitIntake(requireAuth(req), id, body, req.ip) });
+});
+
+// After-visit summary: the doctor generates, edits and publishes; the patient reads it once published.
+appointmentRouter.get('/:id/visit-summary', noStore, async (req: Request, res: Response) => {
+  const { id } = parse(uuidParam, req.params);
+  res.json({ success: true, data: await visitSummary.getSummary(requireAuth(req), id) });
+});
+
+appointmentRouter.post('/:id/visit-summary/generate', noStore, authorize('DOCTOR'), async (req: Request, res: Response) => {
+  const { id } = parse(uuidParam, req.params);
+  const body = parse(generateSummarySchema, req.body ?? {});
+  res.json({ success: true, data: await visitSummary.generateSummary(requireAuth(req), id, body, req.ip) });
+});
+
+appointmentRouter.patch('/:id/visit-summary', noStore, authorize('DOCTOR'), async (req: Request, res: Response) => {
+  const { id } = parse(uuidParam, req.params);
+  const body = parse(updateSummarySchema, req.body);
+  res.json({ success: true, data: await visitSummary.updateSummary(requireAuth(req), id, body, req.ip) });
+});
+
+appointmentRouter.post('/:id/visit-summary/publish', noStore, authorize('DOCTOR'), async (req: Request, res: Response) => {
+  const { id } = parse(uuidParam, req.params);
+  res.json({ success: true, data: await visitSummary.publishSummary(requireAuth(req), id, req.ip) });
+});
+
+// Review of the doctor, after a completed visit.
+appointmentRouter.get('/:id/review', authorize('PATIENT'), async (req: Request, res: Response) => {
+  const { id } = parse(uuidParam, req.params);
+  res.json({ success: true, data: await reviews.getOwnReview(requireAuth(req), id) });
+});
+
+appointmentRouter.post('/:id/review', authorize('PATIENT'), async (req: Request, res: Response) => {
+  const { id } = parse(uuidParam, req.params);
+  const body = parse(createReviewSchema, req.body);
+  res.status(201).json({ success: true, data: await reviews.createReview(requireAuth(req), id, body, req.ip) });
 });

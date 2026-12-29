@@ -1,6 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
-import { paginationQuery, uuidParam } from '../../common/validation/common.schema.js';
+import { emailSchema, paginationQuery, passwordSchema, phoneSchema, uuidParam } from '../../common/validation/common.schema.js';
 import { parse } from '../../common/validation/parse.js';
 import { authenticate, requireAuth } from '../../middlewares/authenticate.js';
 import { authorize } from '../../middlewares/authorize.js';
@@ -13,6 +13,11 @@ import { SERIES_METRICS, summary, timeSeries, toCsv } from '../reports/report.se
 import { supportStaffRouter } from '../support/support.routes.js';
 import { isValidTimeZone } from '../../common/utils/time.js';
 import * as service from './admin.service.js';
+import { checkCredential, credentialDownloadUrl } from '../doctors/credential.service.js';
+import { credentialUploadSchema } from '../doctors/doctor.schema.js';
+import { completeDocumentUpload, documentDownloadUrl, parseDocumentKind, startDocumentUpload } from '../doctors/verification-documents.service.js';
+import { moderateSchema, moderationQuery } from '../reviews/review.schema.js';
+import { listForModeration, moderateReview } from '../reviews/review.service.js';
 
 const listUsersQuery = paginationQuery.extend({
   status: z.enum(['PENDING_VERIFICATION', 'ACTIVE', 'SUSPENDED', 'DEACTIVATED']).optional(),
@@ -26,6 +31,25 @@ const setStatusSchema = z
     reason: z.string().trim().min(3).max(500),
   })
   .strict();
+
+const createDoctorSchema = z
+  .object({
+    fullName: z.string().trim().min(2).max(150),
+    phone: phoneSchema,
+    email: emailSchema.optional(),
+    /** Given to the doctor in person; they must change it on first login. */
+    temporaryPassword: passwordSchema,
+    registrationNumber: z.string().trim().min(3).max(100),
+    isSpecialist: z.boolean().default(false),
+    specialistDegree: z.string().trim().min(2).max(150).optional(),
+    specialtyIds: z.array(z.uuid()).min(1).max(5),
+    experienceYears: z.number().int().min(0).max(70),
+    consultationFee: z.number().nonnegative().max(1_000_000),
+    languages: z.array(z.string().trim().min(2).max(20)).min(1).max(10),
+    bio: z.string().trim().max(3000).optional(),
+  })
+  .strict()
+  .refine((d) => !d.isSpecialist || !!d.specialistDegree, { message: 'Name the specialist degree', path: ['specialistDegree'] });
 
 const reviewDoctorSchema = z
   .object({
@@ -141,6 +165,12 @@ adminRouter.patch('/users/:id/status', async (req: Request, res: Response) => {
   res.json({ success: true, message: 'User status updated' });
 });
 
+// A doctor who came in person: account with a temporary password, application pending review.
+adminRouter.post('/doctors', async (req: Request, res: Response) => {
+  const body = parse(createDoctorSchema, req.body);
+  res.status(201).json({ success: true, data: await service.createDoctor(requireAuth(req).userId, body, req.ip) });
+});
+
 adminRouter.get('/doctors/pending', async (req: Request, res: Response) => {
   const pagination = parse(paginationQuery, req.query);
   res.json({ success: true, data: await service.listPendingDoctors(pagination) });
@@ -153,6 +183,53 @@ adminRouter.post('/doctors/:id/verify', async (req: Request, res: Response) => {
     success: true,
     data: await service.reviewDoctor(requireAuth(req).userId, id, body.decision, body.notes, req.ip),
   });
+});
+
+// AI reading of the doctor's certificate, compared with the application. Advisory only.
+adminRouter.post('/doctors/:id/credential-check', async (req: Request, res: Response) => {
+  const { id } = parse(uuidParam, req.params);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ success: true, data: await checkCredential(requireAuth(req).userId, id, req.ip) });
+});
+
+adminRouter.get('/doctors/:id/credential-document', async (req: Request, res: Response) => {
+  const { id } = parse(uuidParam, req.params);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ success: true, data: await credentialDownloadUrl(requireAuth(req).userId, id, req.ip) });
+});
+
+// The application's papers, uploaded by an admin for a doctor added in person, and opened for review.
+// :kind is bmdc-certificate, nid-front, nid-back or specialist-degree.
+adminRouter.post('/doctors/:id/documents/:kind', async (req: Request, res: Response) => {
+  const { id } = parse(uuidParam, { id: req.params.id });
+  const kind = parseDocumentKind(String(req.params.kind));
+  const body = parse(credentialUploadSchema, req.body);
+  res.status(201).json({ success: true, data: await startDocumentUpload(requireAuth(req).userId, id, kind, body, req.ip) });
+});
+
+adminRouter.post('/doctors/:id/documents/:kind/complete', async (req: Request, res: Response) => {
+  const { id } = parse(uuidParam, { id: req.params.id });
+  const kind = parseDocumentKind(String(req.params.kind));
+  res.json({ success: true, data: await completeDocumentUpload(requireAuth(req).userId, id, kind, req.ip) });
+});
+
+adminRouter.get('/doctors/:id/documents/:kind', async (req: Request, res: Response) => {
+  const { id } = parse(uuidParam, { id: req.params.id });
+  const kind = parseDocumentKind(String(req.params.kind));
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ success: true, data: await documentDownloadUrl(requireAuth(req).userId, id, kind, req.ip) });
+});
+
+// Reviews held by the screening (or any status), riskiest first.
+adminRouter.get('/reviews', async (req: Request, res: Response) => {
+  const { page, pageSize, ...filters } = parse(moderationQuery, req.query);
+  res.json({ success: true, data: await listForModeration(filters, { page, pageSize }) });
+});
+
+adminRouter.post('/reviews/:id/moderate', async (req: Request, res: Response) => {
+  const { id } = parse(uuidParam, req.params);
+  const body = parse(moderateSchema, req.body);
+  res.json({ success: true, data: await moderateReview(requireAuth(req).userId, id, body.action, body.notes, req.ip) });
 });
 
 adminRouter.get('/audit-logs', async (req: Request, res: Response) => {

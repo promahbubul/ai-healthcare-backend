@@ -266,14 +266,135 @@ r = await call('POST', '/doctors/apply', {
   body: { registrationNumber: `BMDC-${stamp}`, bio: 'Smoke test doctor', experienceYears: 8, consultationFee: 800, languages: ['EN', 'BN'], specialtyIds: [specialtyId] },
 });
 check('POST /doctors/apply', ok(r, 201), r.body);
+
+// Certificate upload and AI reading (while the application is pending)
+const doctorIdEarly = (await call('GET', '/doctors/me', { token: D.token })).body?.data?.id;
+r = await call('POST', `/admin/doctors/${doctorIdEarly}/credential-check`, { token: A });
+check('credential check before any upload → 409', r.status === 409 && r.body.error.code === 'NO_CREDENTIAL_DOCUMENT', r.body);
+const credPdf = Buffer.from('%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n');
+r = await call('POST', '/doctors/me/credential-document', { token: D.token, body: { mimeType: 'application/pdf', sizeBytes: credPdf.length } });
+check('POST /doctors/me/credential-document', ok(r, 201) && r.body.data.upload?.url, r.body);
+{
+  const form = new FormData();
+  for (const [k, v] of Object.entries(r.body?.data?.upload?.fields ?? {})) form.append(k, String(v));
+  form.append('file', new Blob([new Uint8Array(credPdf)]), 'certificate.pdf');
+  const up = await fetch(r.body.data.upload.url, { method: 'POST', body: form });
+  check('credential file uploaded', up.status === 201, up.status);
+}
+r = await call('POST', '/doctors/me/credential-document/complete', { token: D.token });
+check('POST /doctors/me/credential-document/complete → AVAILABLE', ok(r) && r.body.data.documentStatus === 'AVAILABLE', r.body);
+r = await call('POST', `/admin/doctors/${doctorIdEarly}/credential-check`, { token: A });
+check('POST /admin/doctors/:id/credential-check (fake reading matches the application)', ok(r) && r.body.data.outcome === 'CONSISTENT' && r.body.data.checks.registrationNumber === 'MATCH', r.body);
+r = await call('GET', `/admin/doctors/${doctorIdEarly}/credential-document`, { token: A });
+check('GET /admin/doctors/:id/credential-document', ok(r) && r.body.data.url, r.body);
+r = await call('GET', '/admin/doctors/pending', { token: A });
+check('pending list shows the document and the AI reading', ok(r) && JSON.stringify(r.body).includes('"documentStatus":"AVAILABLE"') && JSON.stringify(r.body).includes('CONSISTENT'), r.body);
+r = await call('POST', `/admin/doctors/${doctorIdEarly}/credential-check`, { token: D.token });
+check('doctor cannot run the admin credential check → 403', r.status === 403, r.body);
 const doctorId = (await call('GET', '/doctors/me', { token: D.token })).body?.data?.id;
 r = await call('GET', '/admin/doctors/pending', { token: A });
 const pendingItems = r.body?.data?.items ?? r.body?.data ?? [];
 check('GET /admin/doctors/pending lists the doctor', ok(r) && JSON.stringify(pendingItems).includes(doctorId), r.body);
 r = await call('POST', `/admin/doctors/${doctorId}/verify`, { token: A, body: { decision: 'REJECT' } });
 check('rejecting without notes → 400', r.status === 400, r.body);
+// NID papers: approval waits for them
+r = await call('POST', `/admin/doctors/${doctorId}/verify`, { token: A, body: { decision: 'APPROVE', notes: 'Checked registration' } });
+check('approve without the NID → 409 DOCUMENTS_MISSING', r.status === 409 && r.body.error.code === 'DOCUMENTS_MISSING' && JSON.stringify(r.body).includes('NID_FRONT'), r.body);
+/** upload a paper through /documents/:kind (doctor's own path, or an admin's for a doctor) */
+async function uploadPaper(base: string, token: string, kind: string) {
+  const start = await call('POST', `${base}/documents/${kind}`, { token, body: { mimeType: 'application/pdf', sizeBytes: credPdf.length } });
+  if (start.status !== 201) return start;
+  const form = new FormData();
+  for (const [k, v] of Object.entries(start.body?.data?.upload?.fields ?? {})) form.append(k, String(v));
+  form.append('file', new Blob([new Uint8Array(credPdf)]), `${kind}.pdf`);
+  await fetch(start.body.data.upload.url, { method: 'POST', body: form });
+  return call('POST', `${base}/documents/${kind}/complete`, { token });
+}
+r = await uploadPaper('/doctors/me', D.token, 'nid-front');
+check('doctor uploads NID front', ok(r) && r.body.data.status === 'AVAILABLE', r.body);
+r = await uploadPaper('/doctors/me', D.token, 'nid-back');
+check('doctor uploads NID back', ok(r) && r.body.data.status === 'AVAILABLE', r.body);
+r = await call('POST', '/doctors/me/documents/specialist-degree', { token: D.token, body: { mimeType: 'application/pdf', sizeBytes: credPdf.length } });
+check('degree upload when not a specialist → 409', r.status === 409 && r.body.error.code === 'NOT_A_SPECIALIST', r.body);
+r = await call('POST', '/doctors/me/documents/passport', { token: D.token, body: { mimeType: 'application/pdf', sizeBytes: credPdf.length } });
+check('unknown paper → 404', r.status === 404, r.body);
+r = await call('GET', '/doctors/me', { token: D.token });
+check('doctor sees every paper uploaded, none missing', ok(r) && r.body.data.latestVerification.missingDocuments.length === 0 && r.body.data.latestVerification.documents.length === 3, r.body);
+r = await call('GET', `/admin/doctors/${doctorId}/documents/nid-front`, { token: A });
+check('admin opens the NID front', ok(r) && r.body.data.url, r.body);
 r = await call('POST', `/admin/doctors/${doctorId}/verify`, { token: A, body: { decision: 'APPROVE', notes: 'Checked registration' } });
 check('POST /admin/doctors/:id/verify (approve)', ok(r), r.body);
+
+// ═════════════════════════ 4b. Admin adds a doctor in person ═════════════════════════
+{
+  const phone2 = `+8801${String(Date.now()).slice(-9)}`;
+  const tempPassword = 'Temp-pass-2026';
+  r = await call('POST', '/admin/doctors', {
+    token: A,
+    body: {
+      fullName: 'Dr. Walk In',
+      phone: phone2,
+      temporaryPassword: tempPassword,
+      registrationNumber: `BMDC-W-${stamp}`,
+      isSpecialist: true,
+      specialistDegree: 'FCPS (Medicine)',
+      specialtyIds: [specialtyId],
+      experienceYears: 12,
+      consultationFee: 1000,
+      languages: ['BN'],
+    },
+  });
+  check('POST /admin/doctors', ok(r, 201) && r.body.data.mustChangePassword === true && r.body.data.mustAcceptTerms === true, r.body);
+  const walkInId = r.body?.data?.doctorId;
+  r = await call('POST', '/admin/doctors', { token: D.token, body: {} });
+  check('a doctor cannot add doctors → 403', r.status === 403, r.body);
+  r = await call('POST', '/admin/doctors', {
+    token: A,
+    body: { fullName: 'Dr. Twin', phone: phone2, temporaryPassword: tempPassword, registrationNumber: `BMDC-X-${stamp}`, specialtyIds: [specialtyId], experienceYears: 1, consultationFee: 500, languages: ['BN'] },
+  });
+  check('same phone again → 409 ACCOUNT_EXISTS', r.status === 409 && r.body.error.code === 'ACCOUNT_EXISTS', r.body);
+  r = await call('POST', '/admin/doctors', {
+    token: A,
+    body: { fullName: 'Dr. No Degree', phone: `+8801${String(Date.now() + 7).slice(-9)}`, temporaryPassword: tempPassword, registrationNumber: `BMDC-Y-${stamp}`, isSpecialist: true, specialtyIds: [specialtyId], experienceYears: 1, consultationFee: 500, languages: ['BN'] },
+  });
+  check('specialist without a degree name → 400', r.status === 400, r.body);
+
+  // first login: a new password before anything else
+  r = await call('POST', '/auth/login', { body: { identifier: phone2, password: tempPassword } });
+  check('walk-in doctor logs in, told to change password and accept terms', ok(r) && r.body.data.mustChangePassword === true && r.body.data.mustAcceptTerms === true, r.body);
+  const W = r.body?.data?.accessToken;
+  r = await call('GET', '/doctors/me', { token: W });
+  check('anything else first → 403 PASSWORD_CHANGE_REQUIRED', r.status === 403 && r.body.error.code === 'PASSWORD_CHANGE_REQUIRED', r.body);
+  r = await call('GET', '/auth/me', { token: W });
+  check('GET /auth/me still works and says so', ok(r) && r.body.data.mustChangePassword === true, r.body);
+  r = await call('POST', '/auth/change-password', { token: W, body: { currentPassword: tempPassword, newPassword: 'Own-pass-2026' } });
+  check('doctor picks their own password', ok(r), r.body);
+  r = await call('GET', '/doctors/me', { token: W });
+  check('then the terms: 403 TERMS_ACCEPTANCE_REQUIRED', r.status === 403 && r.body.error.code === 'TERMS_ACCEPTANCE_REQUIRED', r.body);
+  r = await call('GET', '/auth/me', { token: W });
+  check('/auth/me says which terms to accept', ok(r) && r.body.data.mustAcceptTerms === true && typeof r.body.data.termsVersion === 'string', r.body);
+  const termsVersion = r.body?.data?.termsVersion;
+  r = await call('POST', '/auth/accept-terms', { token: W, body: { acceptedTermsVersion: 'old-v0' } });
+  check('an old terms version → 409 TERMS_OUTDATED', r.status === 409 && r.body.error.code === 'TERMS_OUTDATED', r.body);
+  r = await call('POST', '/auth/accept-terms', { token: W, body: { acceptedTermsVersion: termsVersion } });
+  check('doctor accepts the terms', ok(r) && r.body.data.mustAcceptTerms === false, r.body);
+  r = await call('GET', '/doctors/me', { token: W });
+  check('then the app opens: application pending', ok(r) && r.body.data.verificationStatus === 'PENDING' && r.body.data.latestVerification.missingDocuments.length === 4, r.body);
+
+  // the admin uploads the papers they were shown, then approves
+  r = await call('POST', `/admin/doctors/${walkInId}/verify`, { token: A, body: { decision: 'APPROVE' } });
+  check('approve without papers → 409', r.status === 409 && r.body.error.code === 'DOCUMENTS_MISSING', r.body);
+  for (const kind of ['bmdc-certificate', 'nid-front', 'nid-back']) {
+    r = await uploadPaper(`/admin/doctors/${walkInId}`, A, kind);
+    check(`admin uploads ${kind}`, ok(r) && r.body.data.status === 'AVAILABLE', r.body);
+  }
+  r = await call('POST', `/admin/doctors/${walkInId}/verify`, { token: A, body: { decision: 'APPROVE' } });
+  check('specialist still needs the degree → 409', r.status === 409 && JSON.stringify(r.body).includes('SPECIALIST_DEGREE'), r.body);
+  r = await uploadPaper(`/admin/doctors/${walkInId}`, A, 'specialist-degree');
+  check('admin uploads the specialist degree', ok(r) && r.body.data.status === 'AVAILABLE', r.body);
+  r = await call('POST', `/admin/doctors/${walkInId}/verify`, { token: A, body: { decision: 'APPROVE' } });
+  check('walk-in doctor approved', ok(r) && r.body.data.verificationStatus === 'APPROVED', r.body);
+}
 r = await call('PATCH', '/doctors/me', { token: D.token, body: { autoConfirmBookings: false, consultationFee: 900 } });
 check('PATCH /doctors/me', ok(r), r.body);
 // Today and the next 3 days (Dhaka): 2-hour sessions, online and clinic in turn, so both kinds are always close.
@@ -344,6 +465,30 @@ check('PATCH /appointments/:id/reschedule (patient)', ok(r), r.body);
 check('rescheduled appointment needs the doctor to confirm again', r.body?.data?.status === 'REQUESTED', r.body?.data?.status);
 r = await call('POST', `/appointments/${a1}/confirm`, { token: D.token });
 check('doctor confirms the new time', ok(r) && r.body.data.status === 'CONFIRMED', r.body);
+
+// Pre-visit intake (no AI consent yet → fixed questions, no AI summary)
+r = await call('POST', `/appointments/${a1}/intake`, { token: D.token, body: { chiefComplaint: 'x' } });
+check('doctor cannot fill in the intake → 403', r.status === 403, r.body);
+r = await call('POST', `/appointments/${a1}/intake`, { token: P.token, body: { chiefComplaint: 'Cough for two weeks, worse at night', details: 'Some wheezing' } });
+const intakeQs: { id: string }[] = r.body?.data?.questions ?? [];
+check('POST /appointments/:id/intake (fallback questions without consent)', ok(r, 201) && intakeQs.length === 6 && !r.body.data.summary, r.body);
+r = await call('GET', `/appointments/${a1}/intake`, { token: D.token });
+check('doctor does not see an unsent intake (404)', r.status === 404, r.body);
+r = await call('POST', `/appointments/${a1}/intake/answers`, { token: P.token, body: { answers: [{ questionId: 'q99', answer: 'x' }] } });
+check('answer to an unknown question → 400', r.status === 400, r.body);
+r = await call('POST', `/appointments/${a1}/intake/answers`, {
+  token: P.token,
+  body: { answers: [{ questionId: intakeQs[0]!.id, answer: 'Two weeks ago' }, { questionId: intakeQs[1]!.id, answer: '6' }] },
+});
+check('POST /appointments/:id/intake/answers → SUBMITTED', ok(r) && r.body.data.status === 'SUBMITTED' && r.body.data.answers.length === 2, r.body);
+r = await call('GET', `/appointments/${a1}/intake`, { token: D.token });
+check('GET /appointments/:id/intake (doctor sees answers and what is on record)', ok(r) && r.body.data.answers.length === 2 && Array.isArray(r.body.data.onRecord?.medications), r.body);
+r = await call('GET', `/appointments/${a1}/intake`, { token: S.token });
+check('another patient cannot read the intake (404)', r.status === 404, r.body);
+r = await call('POST', `/appointments/${a1}/intake`, { token: P.token, body: { chiefComplaint: 'Changed my mind' } });
+check('restarting a sent intake → 409', r.status === 409, r.body);
+r = await call('POST', `/appointments/${a1}/intake/answers`, { token: P.token, body: { answers: [] } });
+check('sending it twice → 409', r.status === 409, r.body);
 r = await call('POST', `/appointments/${a1}/start`, { token: D.token });
 check('start long before the time → refused', r.status === 409 || r.status === 400, r.body);
 // Move it to 10 minutes from now so check-in and start are allowed.
@@ -431,6 +576,88 @@ r = await call('GET', '/prescriptions/authored', { token: D.token });
 check('GET /prescriptions/authored (doctor)', ok(r) && JSON.stringify(r.body).includes(rx1), r.body);
 r = await call('GET', `/prescriptions/${rx1}`, { token: S.token });
 check('another patient cannot open the prescription (404)', r.status === 404, r.body);
+
+// ═════════════════════════ 5b. AI care tools ═════════════════════════
+// After-visit summary: needs the patient's AI consent, doctor publishes before the patient sees it.
+r = await call('POST', `/appointments/${a1}/visit-summary/generate`, { token: D.token, body: {} });
+check('visit summary without the patient’s AI consent → 403', r.status === 403 && r.body.error.code === 'AI_CONSENT_REQUIRED', r.body);
+r = await call('POST', '/ai/consent', { token: P.token, body: { accept: true } });
+check('patient accepts the AI terms', ok(r) || ok(r, 201), r.body);
+r = await call('POST', `/appointments/${a1}/visit-summary/generate`, { token: P.token, body: {} });
+check('patient cannot generate the visit summary → 403', r.status === 403, r.body);
+r = await call('POST', `/appointments/${a1}/visit-summary/generate`, { token: D.token, body: { language: 'EN' } });
+const pred = (r.body?.data?.medicines ?? []).find((m: any) => m.name === 'Prednisolone');
+check('POST /appointments/:id/visit-summary/generate → DRAFT', ok(r) && r.body.data.status === 'DRAFT' && r.body.data.medicines?.length === 2, r.body);
+check('dose is explained by rule, not by the AI', pred?.dose?.text === '2 tablets in the morning, for 5 days', pred);
+r = await call('GET', `/appointments/${a1}/visit-summary`, { token: P.token });
+check('patient does not see a draft summary (404)', r.status === 404, r.body);
+r = await call('PATCH', `/appointments/${a1}/visit-summary`, { token: D.token, body: { advice: ['Use the inhaler before exercise'] } });
+check('PATCH /appointments/:id/visit-summary', ok(r) && r.body.data.editedByDoctor === true, r.body);
+r = await call('POST', `/appointments/${a1}/visit-summary/publish`, { token: D.token });
+check('POST /appointments/:id/visit-summary/publish', ok(r) && r.body.data.status === 'PUBLISHED', r.body);
+r = await call('GET', `/appointments/${a1}/visit-summary`, { token: P.token });
+check('GET /appointments/:id/visit-summary (patient, published)', ok(r) && r.body.data.advice?.includes('Use the inhaler before exercise'), r.body);
+
+// Reviews
+r = await call('POST', `/appointments/${a1}/review`, { token: S.token, body: { rating: 1 } });
+check('another patient cannot review this visit (404)', r.status === 404, r.body);
+r = await call('POST', `/appointments/${a1}/review`, { token: P.token, body: { rating: 6 } });
+check('rating out of range → 400', r.status === 400, r.body);
+r = await call('POST', `/appointments/${a1}/review`, { token: P.token, body: { rating: 4, comment: 'Listened carefully FAKE_ABUSIVE and explained the inhaler well' } });
+const reviewId = r.body?.data?.id;
+check('POST /appointments/:id/review (screening holds it)', ok(r, 201) && r.body.data.status === 'PENDING_MODERATION', r.body);
+r = await call('POST', `/appointments/${a1}/review`, { token: P.token, body: { rating: 5 } });
+check('second review of the same visit → 409', r.status === 409, r.body);
+r = await call('GET', `/appointments/${a1}/review`, { token: P.token });
+check('GET /appointments/:id/review', ok(r) && r.body.data.id === reviewId, r.body);
+r = await call('GET', `/doctors/${doctorId}/reviews`, { token: S.token });
+check('held review is not public yet', ok(r) && r.body.data.summary.count === 0, r.body);
+r = await call('GET', '/admin/reviews?status=PENDING_MODERATION', { token: A });
+check('GET /admin/reviews lists it with its flags', ok(r) && JSON.stringify(r.body).includes(reviewId) && JSON.stringify(r.body).includes('ABUSIVE'), r.body);
+r = await call('POST', `/admin/reviews/${reviewId}/moderate`, { token: A, body: { action: 'HIDE' } });
+check('hiding without notes → 400', r.status === 400, r.body);
+r = await call('POST', `/admin/reviews/${reviewId}/moderate`, { token: A, body: { action: 'PUBLISH', notes: 'Checked, fine' } });
+check('POST /admin/reviews/:id/moderate (publish)', ok(r) && r.body.data.status === 'PUBLISHED', r.body);
+r = await call('GET', `/doctors/${doctorId}/reviews`, { token: S.token });
+check('GET /doctors/:id/reviews (published, no reviewer name)', ok(r) && r.body.data.summary.count === 1 && r.body.data.items[0].reviewer === 'Verified patient' && !JSON.stringify(r.body).includes(P.email), r.body);
+
+// Triage and doctor matching
+r = await call('POST', '/ai/triage', { token: P.token, body: { symptoms: 'Itchy red rash on my arm for a week' } });
+check('POST /ai/triage', ok(r) && r.body.data.kind === 'triage' && r.body.data.specialties.length >= 1 && Array.isArray(r.body.data.suggestedDoctors), r.body);
+r = await call('POST', '/ai/triage', { token: P.token, body: { symptoms: 'I have chest pain and sweating' } });
+check('triage with a red flag → emergency, no AI', ok(r) && r.body.data.kind === 'emergency' && r.body.data.emergency?.callNumber === '999', r.body);
+r = await call('POST', '/ai/triage', { token: D.token, body: { symptoms: 'Itchy rash' } });
+check('doctor cannot use patient triage → 403', r.status === 403, r.body);
+r = await call('POST', '/ai/doctor-match', { token: P.token, body: {} });
+check('doctor match without symptoms or specialties → 400', r.status === 400, r.body);
+r = await call('POST', '/ai/doctor-match', { token: P.token, body: { specialtyIds: [specialtyId], language: 'BN' } });
+// Earlier runs leave look-alike doctors in the test database, so check the ranking, not one doctor.
+const matched: any[] = r.body?.data?.doctors ?? [];
+check(
+  'POST /ai/doctor-match ranks doctors of the specialty, best first, with reasons',
+  ok(r) &&
+    matched.length > 0 &&
+    matched.every((d) => d.reasons.includes('SPECIALTY_MATCH') && d.doctor.specialties.some((s: any) => s.id === specialtyId)) &&
+    matched.every((d, i) => i === 0 || matched[i - 1].score >= d.score),
+  r.body,
+);
+r = await call('POST', '/ai/doctor-match', { token: P.token, body: { symptoms: 'Cough and wheezing at night' } });
+check('POST /ai/doctor-match from symptoms', ok(r) && r.body.data.triage?.kind === 'triage', r.body);
+
+// Medicines
+r = await call('POST', '/patients/me/allergies', { token: P.token, body: { allergen: 'Penicillin', severity: 'SEVERE', reaction: 'Rash' } });
+r = await call('POST', '/ai/medicines/check', { token: P.token, body: { medicines: ['Cap. Amoxicillin 500mg'] } });
+check(
+  'POST /ai/medicines/check finds the penicillin-class allergy by rule',
+  ok(r) && r.body.data.aiChecked === true && r.body.data.ruleFindings.some((f: any) => f.type === 'ALLERGY' && f.drugClass === 'penicillins'),
+  r.body,
+);
+r = await call('POST', '/ai/medicines/explain', { token: P.token, body: { prescriptionItemId: rxItems[0]?.id, language: 'BN' } });
+check('POST /ai/medicines/explain (prescription item: dose explained, no verified source → insufficient)', ok(r) && r.body.data.dose?.recognised === true && r.body.data.kind === 'insufficient', r.body);
+r = await call('POST', '/ai/medicines/explain', { token: S.token, body: { prescriptionItemId: rxItems[0]?.id } });
+check('another patient cannot explain this prescription item (404)', r.status === 404, r.body);
+r = await call('POST', '/ai/medicines/explain', { token: P.token, body: { medicineName: 'Paracetamol', prescriptionItemId: rxItems[0]?.id } });
+check('explain with both name and item → 400', r.status === 400, r.body);
 
 // A2: direct booking → confirm → no-show
 r = await call('POST', '/appointments', { token: P.token, body: { doctorId, startsAt: nextSlot('IN_PERSON'), type: 'IN_PERSON' } });

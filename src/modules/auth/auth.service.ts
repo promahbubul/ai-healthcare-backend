@@ -10,7 +10,7 @@ import { recordAudit } from '../audit-logs/audit-log.service.js';
 import { revokeAllDevices } from '../notifications/device.service.js';
 import { messages } from '../notifications/messages.js';
 import { notify } from '../notifications/notification.service.js';
-import { TERMS_PURPOSE } from '../patients/consent.policy.js';
+import { TERMS_PURPOSE, TERMS_VERSION } from '../patients/consent.policy.js';
 import { recordConsent } from '../patients/consent.service.js';
 import type { RegisterInput } from './auth.schema.js';
 import { consumeOtp, issueOtp } from './otp.service.js';
@@ -28,7 +28,7 @@ export interface RequestContext {
 // time similar, so attackers cannot discover which accounts exist.
 const dummyHashPromise = argon2.hash('dummy-password-for-timing');
 
-const hashPassword = (password: string) => argon2.hash(password, { type: argon2.argon2id });
+export const hashPassword = (password: string) => argon2.hash(password, { type: argon2.argon2id });
 
 function identifierWhere(identifier: string) {
   return identifier.includes('@') ? { email: identifier } : { phone: identifier };
@@ -231,7 +231,7 @@ export async function recordFailedAttempt(userId: string, ctx: RequestContext, k
 }
 
 export type LoginResult =
-  | { mfaRequired: false; tokens: Awaited<ReturnType<typeof createSession>>['tokens'] }
+  | { mfaRequired: false; tokens: Awaited<ReturnType<typeof createSession>>['tokens']; mustChangePassword: boolean; mustAcceptTerms: boolean }
   | { mfaRequired: true; mfaToken: string; expiresIn: number };
 
 export async function login(identifier: string, password: string, ctx: RequestContext): Promise<LoginResult> {
@@ -239,7 +239,7 @@ export async function login(identifier: string, password: string, ctx: RequestCo
 
   const user = await prisma.user.findFirst({
     where: identifierWhere(identifier),
-    select: { id: true, passwordHash: true, status: true, mfaEnabledAt: true },
+    select: { id: true, passwordHash: true, status: true, mfaEnabledAt: true, mustChangePassword: true, mustAcceptTerms: true },
   });
 
   if (!user) {
@@ -291,7 +291,8 @@ export async function login(identifier: string, password: string, ctx: RequestCo
     const roles = await loadRoles(user.id, tx);
     const { tokens } = await createSession(user.id, roles, ctx, tx);
     await recordAudit({ actorId: user.id, action: 'AUTH_LOGIN', resourceType: 'user', resourceId: user.id, ip: ctx.ip }, tx);
-    return { mfaRequired: false as const, tokens };
+    // an admin-made account: the app asks for a new password, then the terms, before anything else
+    return { mfaRequired: false as const, tokens, mustChangePassword: user.mustChangePassword, mustAcceptTerms: user.mustAcceptTerms };
   });
 }
 
@@ -412,7 +413,7 @@ export async function resetPassword(identifier: string, code: string, newPasswor
   await prisma.$transaction(async (tx) => {
     await tx.user.update({
       where: { id: user.id },
-      data: { passwordHash, failedLoginAttempts: 0, lockedUntil: null },
+      data: { passwordHash, failedLoginAttempts: 0, lockedUntil: null, mustChangePassword: false },
     });
     await tx.refreshSession.updateMany({ where: { userId: user.id, revokedAt: null }, data: { revokedAt: new Date() } });
     await revokeAllDevices(user.id, tx);
@@ -435,7 +436,7 @@ export async function changePassword(
   const passwordHash = await hashPassword(newPassword);
 
   await prisma.$transaction(async (tx) => {
-    await tx.user.update({ where: { id: userId }, data: { passwordHash } });
+    await tx.user.update({ where: { id: userId }, data: { passwordHash, mustChangePassword: false } });
     // Sign out every other device; keep the current one.
     await tx.refreshSession.updateMany({
       where: { userId, revokedAt: null, id: { not: sessionId } },
@@ -444,6 +445,32 @@ export async function changePassword(
     await notify(tx, userId, 'SECURITY_PASSWORD_CHANGED', messages.passwordChanged().title, messages.passwordChanged().body);
     await recordAudit({ actorId: userId, action: 'AUTH_PASSWORD_CHANGED', resourceType: 'user', resourceId: userId, ip: ctx.ip }, tx);
   });
+}
+
+/**
+ * An admin-made account accepts the terms itself on first sign-in. Only the
+ * current version counts. Doctors have no consent rows, so as at register the
+ * accepted version is kept in the audit log.
+ */
+export async function acceptTerms(userId: string, acceptedTermsVersion: string, ctx: RequestContext) {
+  if (acceptedTermsVersion !== TERMS_VERSION) {
+    throw new AppError(409, 'TERMS_OUTDATED', 'These terms have changed. Read the current version', { currentVersion: TERMS_VERSION });
+  }
+  await prisma.$transaction(async (tx) => {
+    const user = await tx.user.update({
+      where: { id: userId },
+      data: { mustAcceptTerms: false },
+      select: { patientProfile: { select: { id: true } } },
+    });
+    if (user.patientProfile) {
+      await recordConsent(tx, { userId, patientId: user.patientProfile.id, purpose: TERMS_PURPOSE, version: acceptedTermsVersion, ip: ctx.ip });
+    }
+    await recordAudit(
+      { actorId: userId, action: 'AUTH_TERMS_ACCEPTED', resourceType: 'user', resourceId: userId, ip: ctx.ip, metadata: { acceptedTermsVersion } },
+      tx,
+    );
+  });
+  return { mustAcceptTerms: false, acceptedTermsVersion };
 }
 
 // ───────────────────────────── Me ─────────────────────────────
@@ -459,6 +486,8 @@ export async function getMe(userId: string) {
       status: true,
       emailVerifiedAt: true,
       phoneVerifiedAt: true,
+      mustChangePassword: true,
+      mustAcceptTerms: true,
       createdAt: true,
       roles: { select: { role: true } },
       patientProfile: { select: { id: true, preferredLanguage: true } },
@@ -466,5 +495,6 @@ export async function getMe(userId: string) {
     },
   });
   if (!user) throw AppError.notFound('User');
-  return { ...user, roles: user.roles.map((r) => r.role) };
+  // termsVersion: the version to send to /auth/accept-terms
+  return { ...user, roles: user.roles.map((r) => r.role), termsVersion: TERMS_VERSION };
 }

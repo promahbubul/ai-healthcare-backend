@@ -46,9 +46,42 @@ export interface GenerateResult {
   outputTokens?: number;
 }
 
+/** A file the model should read: a certificate photo or scan. */
+export type Attachment =
+  | { kind: 'image'; mediaType: 'image/jpeg' | 'image/png'; base64: string }
+  | { kind: 'pdf'; base64: string };
+
+/**
+ * One single-turn call that must return JSON matching `schema`. Used by the
+ * care tools (triage, medicine check, summaries, review moderation...).
+ */
+export interface StructuredRequest<T> {
+  /** Short name for logs and the audit trail, e.g. "triage". */
+  task: string;
+  /** Fixed per task, so it is cached between requests. Nothing per-request goes here. */
+  system: string;
+  /** The per-request part. Text that came from users must already be passed through neutralizeTags. */
+  user: string;
+  attachments?: Attachment[];
+  schema: z.ZodType<T>;
+  /** What the offline fake provider returns. Tests and development only. */
+  fake: () => T;
+  maxTokens?: number;
+}
+
+export interface StructuredResult<T> {
+  /** null when the model declined or the reply was incomplete. */
+  output: T | null;
+  refused: boolean;
+  modelVersion: string;
+  inputTokens?: number;
+  outputTokens?: number;
+}
+
 export interface AiProvider {
   readonly name: string;
   generate(input: GenerateInput): Promise<GenerateResult>;
+  structured<T>(request: StructuredRequest<T>): Promise<StructuredResult<T>>;
 }
 
 export class AiProviderError extends Error {
@@ -90,7 +123,8 @@ Field rules for the JSON you return:
  * Patient text must not be able to close <question> and open a fake <sources>
  * block. Our own tag names are defanged in anything not written by the server.
  */
-const STRUCTURAL_TAG = /<\s*\/?\s*(sources|passage|question|reply_language)\b[^>]*>?/gi;
+const STRUCTURAL_TAG =
+  /<\s*\/?\s*(sources|passage|question|reply_language|patient|symptoms|medicines|allergies|notes|review|specialties|answers|data)\b[^>]*>?/gi;
 export function neutralizeTags(text: string): string {
   return text.replace(STRUCTURAL_TAG, (tag) => tag.replace('<', '‹').replace(/>$/, '›'));
 }
@@ -154,6 +188,44 @@ class AnthropicProvider implements AiProvider {
     }
     return { reply: message.parsed_output, modelVersion: message.model, ...usage };
   }
+
+  async structured<T>(request: StructuredRequest<T>): Promise<StructuredResult<T>> {
+    const files = (request.attachments ?? []).map((a) =>
+      a.kind === 'image'
+        ? ({ type: 'image', source: { type: 'base64', media_type: a.mediaType, data: a.base64 } } as const)
+        : ({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: a.base64 } } as const),
+    );
+    let message;
+    try {
+      message = await this.getClient().beta.messages.parse({
+        model: env.AI_MODEL,
+        max_tokens: request.maxTokens ?? 16000,
+        betas: ['server-side-fallback-2026-07-01'],
+        fallbacks: 'default',
+        output_config: { effort: env.AI_EFFORT, format: betaZodOutputFormat(request.schema) },
+        system: [{ type: 'text', text: request.system, cache_control: { type: 'ephemeral' } }],
+        // Files go before the text that refers to them.
+        messages: [{ role: 'user', content: [...files, { type: 'text', text: request.user }] }],
+      });
+    } catch (err) {
+      throw new AiProviderError(`AI provider request failed (${request.task})`, err);
+    }
+
+    const base = {
+      modelVersion: message.model,
+      inputTokens: message.usage.input_tokens,
+      outputTokens: message.usage.output_tokens,
+    };
+    if (message.stop_reason === 'refusal') {
+      logger.warn({ task: request.task, category: message.stop_details?.category ?? null }, 'AI request declined by safety classifier');
+      return { output: null, refused: true, ...base };
+    }
+    if (message.stop_reason === 'max_tokens' || !message.parsed_output) {
+      logger.warn({ task: request.task, stopReason: message.stop_reason }, 'AI reply was incomplete');
+      return { output: null, refused: false, ...base };
+    }
+    return { output: message.parsed_output as T, refused: false, ...base };
+  }
 }
 
 // ───────────────────────────── Fake ─────────────────────────────
@@ -185,6 +257,13 @@ class FakeProvider implements AiProvider {
     if (!first) return reply('insufficient', '');
     const sentence = (first.content.match(/^[^.!?।]+[.!?।]?/)?.[0] ?? first.content).trim();
     return reply('answer', `According to "${first.title}": ${sentence}`, [{ sourceIndex: first.index, quote: sentence }]);
+  }
+
+  async structured<T>(request: StructuredRequest<T>): Promise<StructuredResult<T>> {
+    if (request.user.includes('FAKE_PROVIDER_ERROR')) throw new AiProviderError(`Simulated provider failure (${request.task})`);
+    if (request.user.includes('FAKE_REFUSE')) return { output: null, refused: true, modelVersion: 'fake-1' };
+    // Parse like the real path does, so a fake that drifts from the schema fails loudly.
+    return { output: request.schema.parse(request.fake()), refused: false, modelVersion: 'fake-1', inputTokens: 0, outputTokens: 0 };
   }
 }
 

@@ -4,6 +4,9 @@ import { prisma } from '../../database/prisma.js';
 import type { Prisma } from '../../generated/prisma/client.js';
 import type { RoleName, UserStatus } from '../../generated/prisma/enums.js';
 import { recordAudit } from '../audit-logs/audit-log.service.js';
+import { hashPassword } from '../auth/auth.service.js';
+import { assertSpecialtiesExist, replaceSpecialties } from '../doctors/doctor.service.js';
+import { DOCUMENT_LABELS, documentsOf, missingDocuments, verificationDocumentsSelect } from '../doctors/verification-documents.service.js';
 
 export async function overview() {
   const [patients, doctors, pendingDoctors, activeUsers, appointments] = await Promise.all([
@@ -89,7 +92,16 @@ export async function listPendingDoctors(pagination: Pagination) {
           where: { status: 'PENDING' },
           orderBy: { createdAt: 'desc' },
           take: 1,
-          select: { id: true, credentialType: true, credentialRef: true, createdAt: true },
+          select: {
+            id: true,
+            credentialType: true,
+            credentialRef: true,
+            createdAt: true,
+            createdByAdminId: true,
+            extraction: true,
+            extractedAt: true,
+            ...verificationDocumentsSelect,
+          },
         },
       },
       orderBy: { updatedAt: 'asc' },
@@ -97,7 +109,12 @@ export async function listPendingDoctors(pagination: Pagination) {
     }),
     prisma.doctorProfile.count({ where }),
   ]);
-  return paginated(rows, total, pagination);
+  // every paper the application asks for, and which are still missing
+  const items = rows.map((r) => ({
+    ...r,
+    verifications: r.verifications.map((v) => ({ ...v, documents: documentsOf(v), missingDocuments: missingDocuments(v) })),
+  }));
+  return paginated(items, total, pagination);
 }
 
 export async function reviewDoctor(
@@ -114,6 +131,21 @@ export async function reviewDoctor(
   }
 
   const status = decision === 'APPROVE' ? 'APPROVED' : 'REJECTED';
+
+  // No approval without the papers: BMDC certificate, both sides of the NID, and the degree of a specialist.
+  if (decision === 'APPROVE') {
+    const pending = await prisma.doctorVerification.findFirst({
+      where: { doctorId, status: 'PENDING' },
+      orderBy: { createdAt: 'desc' },
+      select: verificationDocumentsSelect,
+    });
+    const missing = pending ? missingDocuments(pending) : [];
+    if (missing.length) {
+      throw new AppError(409, 'DOCUMENTS_MISSING', `Upload these papers before approving: ${missing.map((k) => DOCUMENT_LABELS[k]).join(', ')}`, {
+        missingDocuments: missing,
+      });
+    }
+  }
 
   await prisma.$transaction(async (tx) => {
     await tx.doctorProfile.update({ where: { id: doctorId }, data: { verificationStatus: status } });
@@ -135,6 +167,84 @@ export async function reviewDoctor(
   });
 
   return { doctorId, verificationStatus: status };
+}
+
+// ───────────────────────────── Add a doctor in person ─────────────────────────────
+
+export type CreateDoctorInput = {
+  fullName: string;
+  phone: string;
+  email?: string | undefined;
+  temporaryPassword: string;
+  registrationNumber: string;
+  isSpecialist: boolean;
+  specialistDegree?: string | undefined;
+  specialtyIds: string[];
+  experienceYears: number;
+  consultationFee: number;
+  languages: string[];
+  bio?: string | undefined;
+};
+
+/**
+ * An admin adds a doctor who came with their papers. The account is active
+ * with a temporary password the doctor must change on first login; the
+ * application waits for the same review as one made in the app, so the
+ * admin uploads the papers and approves it as usual.
+ */
+export async function createDoctor(adminId: string, input: CreateDoctorInput, ip?: string) {
+  const existing = await prisma.user.findFirst({
+    where: { OR: [{ phone: input.phone }, ...(input.email ? [{ email: input.email }] : [])] },
+    select: { id: true },
+  });
+  if (existing) throw AppError.conflict('An account with this phone or email already exists', 'ACCOUNT_EXISTS');
+  const taken = await prisma.doctorProfile.findUnique({ where: { registrationNumber: input.registrationNumber }, select: { id: true } });
+  if (taken) throw AppError.conflict('Another doctor already has this BMDC number', 'REGISTRATION_EXISTS');
+  const specialtyIds = await assertSpecialtiesExist(input.specialtyIds);
+  const passwordHash = await hashPassword(input.temporaryPassword);
+
+  return prisma.$transaction(async (tx) => {
+    const user = await tx.user.create({
+      data: {
+        fullName: input.fullName,
+        phone: input.phone,
+        email: input.email ?? null,
+        passwordHash,
+        status: 'ACTIVE',
+        mustChangePassword: true,
+        mustAcceptTerms: true,
+        roles: { create: { role: 'DOCTOR' } },
+        doctorProfile: {
+          create: {
+            registrationNumber: input.registrationNumber,
+            bio: input.bio ?? null,
+            experienceYears: input.experienceYears,
+            consultationFee: input.consultationFee,
+            languages: input.languages.join(','),
+            verificationStatus: 'PENDING',
+          },
+        },
+      },
+      select: { id: true, doctorProfile: { select: { id: true } } },
+    });
+    const doctorId = user.doctorProfile!.id;
+    await replaceSpecialties(tx, doctorId, specialtyIds);
+    const verification = await tx.doctorVerification.create({
+      data: {
+        doctorId,
+        credentialType: 'MEDICAL_COUNCIL_REGISTRATION',
+        isSpecialist: input.isSpecialist,
+        specialistDegree: input.isSpecialist ? (input.specialistDegree ?? null) : null,
+        createdByAdminId: adminId,
+      },
+    });
+    // never the password
+    await recordAudit(
+      { actorId: adminId, action: 'ADMIN_DOCTOR_CREATED', resourceType: 'doctor_profile', resourceId: doctorId, ip, metadata: { userId: user.id, verificationId: verification.id } },
+      tx,
+    );
+    return { userId: user.id, doctorId, verificationId: verification.id, verificationStatus: 'PENDING' as const, mustChangePassword: true, mustAcceptTerms: true };
+  });
 }
 
 // ───────────────────────────── User detail and roles ─────────────────────────────
