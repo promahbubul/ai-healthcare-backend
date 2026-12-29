@@ -39,7 +39,7 @@ async function verifiedDoctorId(userId: string) {
 export async function listMyPatients(userId: string, query: Pagination & { q?: string | undefined }) {
   const doctorId = await verifiedDoctorId(userId);
   const where: Prisma.PatientProfileWhereInput = {
-    appointments: { some: { doctorId, status: { not: 'CANCELLED' } } },
+    appointments: { some: { doctorId, status: { notIn: ['CANCELLED', 'PENDING_PAYMENT'] } } },
     ...(query.q ? { user: { fullName: { contains: query.q } } } : {}),
   };
   const now = new Date();
@@ -52,7 +52,7 @@ export async function listMyPatients(userId: string, query: Pagination & { q?: s
         sex: true,
         user: { select: { fullName: true } },
         appointments: {
-          where: { doctorId, status: { not: 'CANCELLED' } },
+          where: { doctorId, status: { notIn: ['CANCELLED', 'PENDING_PAYMENT'] } },
           select: { startsAt: true, status: true },
           orderBy: { startsAt: 'desc' },
         },
@@ -117,7 +117,7 @@ export async function getPatientChart(userId: string, patientId: string, ip?: st
   const [visits, prescriptions, metrics, sharedRecords] = await Promise.all([
     // Only visits with this doctor: other doctors' consultations are not shared here.
     prisma.appointment.findMany({
-      where: { doctorId, patientId },
+      where: { doctorId, patientId, status: { not: 'PENDING_PAYMENT' } },
       select: { id: true, startsAt: true, status: true, type: true, reason: true, completedAt: true },
       orderBy: { startsAt: 'desc' },
       take: VISITS_IN_CHART,

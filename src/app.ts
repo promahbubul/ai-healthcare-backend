@@ -18,6 +18,7 @@ import { medicationReminderRouter } from './modules/medication-reminders/medicat
 import { clinicRouter } from './modules/clinics/clinic.routes.js';
 import { appointmentRouter } from './modules/appointments/appointment.routes.js';
 import { videoRouter } from './modules/video/video.routes.js';
+import { paymentCallbackRouter } from './modules/payments/payment.routes.js';
 import { medicalRecordRouter } from './modules/medical-records/medical-record.routes.js';
 import { notificationRouter } from './modules/notifications/notification.routes.js';
 import { prescriptionRouter } from './modules/prescriptions/prescription.routes.js';
@@ -80,6 +81,8 @@ export function createApp() {
   v1.use('/clinics', clinicRouter);
   v1.use('/appointments', videoRouter);
   v1.use('/appointments', appointmentRouter);
+  // the gateway's callbacks: public, and checked with the gateway itself
+  v1.use('/payments', paymentCallbackRouter);
   v1.use('/notifications', notificationRouter);
   v1.use('/medical-records', medicalRecordRouter);
   v1.use('/prescriptions', prescriptionRouter);

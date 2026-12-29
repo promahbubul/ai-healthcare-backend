@@ -54,6 +54,24 @@ export function countSessionBookings(db: Pick<Tx, 'appointment'>, doctorId: stri
   });
 }
 
+/**
+ * Unpaid online bookings past their time to pay give their place back here
+ * too, so a full session opens up at once instead of at the payment job's next run.
+ */
+async function releaseUnpaid(tx: Tx, doctorId: string, window: { startsAt: Date; endsAt: Date }, now = new Date()) {
+  const overdue = await tx.appointment.findMany({
+    where: { doctorId, status: 'PENDING_PAYMENT', paymentDueAt: { lte: now }, startsAt: { gte: window.startsAt, lt: window.endsAt } },
+    select: { id: true },
+  });
+  if (!overdue.length) return;
+  const ids = overdue.map((a) => a.id);
+  await tx.appointment.updateMany({
+    where: { id: { in: ids }, status: 'PENDING_PAYMENT' },
+    data: { status: 'CANCELLED', cancelledAt: now, cancellationReason: 'Payment not completed in time', paymentDueAt: null },
+  });
+  await tx.payment.updateMany({ where: { appointmentId: { in: ids }, status: 'PENDING' }, data: { status: 'CANCELLED', failureReason: 'Not paid in time' } });
+}
+
 export const sessionFull = (max: number) =>
   new AppError(409, 'SESSION_FULL', `Bookings for this date are full (${max} patients). Please book another date`, { maxPatients: max });
 
@@ -69,12 +87,13 @@ export async function lockSessionAndCheck(
   excludeId?: string,
 ) {
   await tx.$queryRaw`SELECT id FROM doctor_profiles WHERE id = ${doctorId} FOR UPDATE`;
+  await releaseUnpaid(tx, doctorId, window);
   const booked = await countSessionBookings(tx, doctorId, window.startsAt, window.endsAt, excludeId);
   if (booked >= maxPatients) throw sessionFull(maxPatients);
   return booked;
 }
 
-/** The doctor's sessions for `days` local dates from `from`, with how full each is. */
+/** The doctor's sessions for `days` local dates from `from`, with how full each is (an unpaid booking holds its place). */
 export async function listSessions(doctorId: string, from: string, days: number, timezone: string, viewerPatientId?: string) {
   const rules: Rule[] = await prisma.doctorAvailability.findMany({ where: { doctorId } });
   const rangeStart = zonedTimeToUtc(from, '00:00', timezone);
@@ -159,12 +178,13 @@ export async function requireOpenSession(sessionId: string, date: string) {
 export async function serialsFor(rows: { id: string; doctorId: string; startsAt: Date; status: string }[]) {
   const map = new Map<string, number>();
   const groups = new Map<string, { doctorId: string; startsAt: Date }>();
-  for (const r of rows) if (r.status !== 'CANCELLED') groups.set(`${r.doctorId}|${r.startsAt.toISOString()}`, r);
+  // An unpaid booking holds a place but gets its serial only once paid (queuedAt is then the payment time).
+  for (const r of rows) if (r.status !== 'CANCELLED' && r.status !== 'PENDING_PAYMENT') groups.set(`${r.doctorId}|${r.startsAt.toISOString()}`, r);
   await Promise.all(
     [...groups.values()].map(async ({ doctorId, startsAt }) => {
       const ids = await prisma.appointment.findMany({
-        where: { doctorId, startsAt, status: { not: 'CANCELLED' } },
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        where: { doctorId, startsAt, status: { notIn: ['CANCELLED', 'PENDING_PAYMENT'] } },
+        orderBy: [{ queuedAt: 'asc' }, { id: 'asc' }],
         select: { id: true },
       });
       ids.forEach((x, i) => map.set(x.id, i + 1));

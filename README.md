@@ -119,6 +119,7 @@ any signed-in user: `GET /:id/reviews`
 
 **Appointments** `/api/v1/appointments`:
 PATIENT: `POST holds`, `DELETE holds/:id`, `POST /` (book), `GET /?scope=upcoming|past|all`;
+PATIENT: `POST /:id/payment` (a new payment page for an unpaid online booking);
 participants: `GET /:id`, `PATCH /:id/reschedule`, `POST /:id/cancel`, `POST /:id/check-in`;
 doctor: `POST /:id/confirm`, `/:id/start`, `/:id/complete`, `/:id/no-show`, `/:id/notes`
 
@@ -166,6 +167,8 @@ DOCTOR (around an appointment): `GET patients/:patientId`, `POST patients/:patie
 `GET reports/timeseries?metric=&from=&to=&format=json|csv`;
 `GET feature-flags`, `PUT/DELETE feature-flags/:key`;
 `GET deletion-requests?status=`, `POST deletion-requests/:id/complete|reject`;
+payments: `GET/PUT payments/commission`, `GET payments?status=&doctorId=&from=&to=`,
+`GET payments/summary?from=&to=`, `POST payments/:id/retry-refund`;
 AI review: `GET ai/review-queue`, `POST ai/messages/:id/view`, `POST ai/messages/:id/review`;
 ADMIN or SUPPORT: `GET support/tickets`, `GET/PATCH support/tickets/:id`, `POST support/tickets/:id/messages`;
 knowledge base: `GET/POST ai/sources`, `GET/PATCH ai/sources/:id`, `POST ai/sources/:id/approve`,
@@ -255,6 +258,46 @@ Online appointments happen on Google Meet. **The doctor makes the meeting in the
   - The doctor sees the patient's email and the link.
   - Appointment views have `video: { ready }` for online visits.
 - Cancelling or rescheduling clears the link, so nobody joins at the old time. The doctor gives a new one.
+
+## Online visit payments (SSLCommerz)
+
+With `PAYMENT_PROVIDER=sslcommerz`, an online session is paid when it is booked.
+Clinic visits are still paid at the clinic.
+
+1. `POST /appointments { sessionId, date, videoEmail }` → the appointment is
+   `PENDING_PAYMENT` and holds its place for `PAYMENT_TIMEOUT_MINUTES` (15).
+   It has no serial yet and the doctor does not see it. `payment.payUrl` is
+   the SSLCommerz page; the app opens it in a browser.
+2. SSLCommerz sends the browser to `/payments/sslcommerz/success|fail|cancel`
+   and its own server to `/payments/sslcommerz/ipn`. Neither is trusted: the
+   backend asks SSLCommerz's validation API about the `val_id` and accepts the
+   payment only if the transaction id, amount and currency match and it is not
+   marked risky. Then the visit is `CONFIRMED`, gets the next serial (serials
+   follow `queuedAt`, the payment time) and both sides are notified. The
+   browser lands on a page that returns to the app (`PAYMENT_RETURN_URL`).
+3. Not paid in time → `CANCELLED`, place released (payment job, and at once
+   when someone else books that session). `POST /appointments/:id/payment`
+   gives a new page while the place is still held.
+
+**Refunds** (full fee, through SSLCommerz's refund API, retried by the job up
+to 5 times, then `POST /admin/payments/:id/retry-refund`):
+the patient cancels (allowed until 1 hour before), the doctor or an admin
+cancels, the doctor never started the visit (`PAYMENT_NOT_SEEN_REFUND_HOURS`
+after the session), a payment arrives after the place was released, a visit is
+paid twice, or the payment is risky or does not match. A **no-show is not refunded**.
+
+**Commission**: `PUT /admin/payments/commission { percent: 0–50, note }`. Each
+payment keeps the rate, commission and doctor's share it was made with, so a
+change only affects new payments. No rate set means 0%. `GET /admin/payments/summary`
+shows per doctor what patients paid, the commission, the doctor's share, refunds
+and the gateway's fees (`amount − store_amount`). Paying doctors out is not
+built yet.
+
+**Going live**: SSLCommerz must reach `PUBLIC_API_URL` (for local testing, a
+tunnel such as ngrok). The refund API has to be enabled by SSLCommerz for the
+store, and for a live store the server's IP must be whitelisted with them.
+`PAYMENT_PROVIDER=fake` is a stand-in gateway with a test page
+(`/payments/fake/:tranId`), used by `npm run test:integration`.
 
 ## Medical records
 

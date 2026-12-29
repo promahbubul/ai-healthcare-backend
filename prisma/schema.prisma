@@ -96,6 +96,8 @@ enum AppointmentType {
 }
 
 enum AppointmentStatus {
+  /// An online visit whose fee is not paid yet: holds a place in the session until paymentDueAt.
+  PENDING_PAYMENT
   REQUESTED
   CONFIRMED
   CHECKED_IN
@@ -199,6 +201,8 @@ enum PaymentStatus {
   PENDING
   SUCCEEDED
   FAILED
+  /// Money is going back to the patient (asked of the gateway, or to be asked again).
+  REFUND_PENDING
   REFUNDED
   CANCELLED
 }
@@ -309,6 +313,7 @@ model User {
   mfaRecoveryCodes      MfaRecoveryCode[]
   deletionRequests      AccountDeletionRequest[] @relation("DeletionRequester")
   deletionsProcessed    AccountDeletionRequest[] @relation("DeletionProcessor")
+  commissionRatesSet    CommissionRate[]         @relation("CommissionRateCreatedBy")
   flagsUpdated          FeatureFlag[]
   metricsRecorded       HealthMetric[]           @relation("MetricRecorder")
   auditLogs             AuditLog[]
@@ -606,19 +611,19 @@ model ClinicDoctor {
 // ──────────────────── Appointment & consultation ────────────────────
 
 model DoctorAvailability {
-  id          String @id @default(uuid()) @db.Char(36)
-  doctorId    String @db.Char(36)
+  id          String          @id @default(uuid()) @db.Char(36)
+  doctorId    String          @db.Char(36)
   /// 0 = Sunday … 6 = Saturday
-  weekday     Int    @db.TinyInt
+  weekday     Int             @db.TinyInt
   /// Local wall-clock time "HH:mm" in `timezone`
-  startTime   String @db.VarChar(5)
-  endTime     String @db.VarChar(5)
-  timezone    String @default("Asia/Dhaka") @db.VarChar(64)
-  slotMinutes Int    @default(15) @db.SmallInt
+  startTime   String          @db.VarChar(5)
+  endTime     String          @db.VarChar(5)
+  timezone    String          @default("Asia/Dhaka") @db.VarChar(64)
+  slotMinutes Int             @default(15) @db.SmallInt
   /// What patients who book this session get: a clinic visit or an online one.
   type        AppointmentType @default(IN_PERSON)
   /// Most patients one session takes (serials 1..maxPatients).
-  maxPatients Int    @default(30) @db.SmallInt
+  maxPatients Int             @default(30) @db.SmallInt
 
   doctor DoctorProfile @relation(fields: [doctorId], references: [id], onDelete: Cascade)
 
@@ -687,6 +692,10 @@ model Appointment {
   checkedInAt        DateTime?
   completedAt        DateTime?
   rescheduleCount    Int               @default(0)
+  /// PENDING_PAYMENT only: the place is given up if the fee is not paid by then.
+  paymentDueAt       DateTime?
+  /// Joined the session's queue: serials follow this. Booking time, or payment time for a paid visit.
+  queuedAt           DateTime          @default(now())
   createdAt          DateTime          @default(now())
   updatedAt          DateTime          @updatedAt
 
@@ -706,6 +715,7 @@ model Appointment {
   @@index([doctorId, startsAt])
   @@index([patientId, status])
   @@index([doctorId, status])
+  @@index([status, paymentDueAt])
   @@map("appointments")
 }
 
@@ -1132,22 +1142,62 @@ model DeviceToken {
   @@map("device_tokens")
 }
 
+/// One attempt to pay an appointment's fee through the gateway. A new attempt
+/// cancels the earlier pending ones; one that succeeds late is refunded.
 model Payment {
   id                String        @id @default(uuid()) @db.Char(36)
   appointmentId     String        @db.Char(36)
   provider          String        @db.VarChar(50)
+  /// The gateway's validation id (SSLCommerz val_id).
   providerReference String?       @unique @db.VarChar(255)
+  /// Our transaction id sent to the gateway (SSLCommerz tran_id).
   idempotencyKey    String        @unique @db.VarChar(100)
   amount            Decimal       @db.Decimal(10, 2)
   currency          String        @db.VarChar(3)
   status            PaymentStatus @default(PENDING)
+  /// Commission rate and split, fixed when the attempt starts: a later rate change never alters it.
+  commissionPercent Decimal       @default(0) @db.Decimal(5, 2)
+  commissionAmount  Decimal       @default(0) @db.Decimal(10, 2)
+  doctorAmount      Decimal       @default(0) @db.Decimal(10, 2)
+  gatewayUrl        String?       @db.VarChar(500)
+  expiresAt         DateTime?
+  /// From the gateway's validation: its own transaction id, what reaches us after its fee, how the patient paid.
+  bankTranId        String?       @db.VarChar(100)
+  storeAmount       Decimal?      @db.Decimal(10, 2)
+  method            String?       @db.VarChar(50)
+  paidAt            DateTime?
+  failureReason     String?       @db.VarChar(255)
+  refundAmount      Decimal?      @db.Decimal(10, 2)
+  refundReason      String?       @db.VarChar(255)
+  /// The gateway's id for the refund, once it accepted the request.
+  refundRefId       String?       @db.VarChar(100)
+  refundRequestedAt DateTime?
+  refundedAt        DateTime?
+  refundAttempts    Int           @default(0)
+  refundError       String?       @db.VarChar(255)
   createdAt         DateTime      @default(now())
   updatedAt         DateTime      @updatedAt
 
   appointment Appointment @relation(fields: [appointmentId], references: [id])
 
   @@index([appointmentId])
+  @@index([status, paidAt])
   @@map("payments")
+}
+
+/// The platform's commission on online visit fees. The newest row is the current
+/// rate; older rows are kept as history. Each payment keeps the rate it was made at.
+model CommissionRate {
+  id          String   @id @default(uuid()) @db.Char(36)
+  percent     Decimal  @db.Decimal(5, 2)
+  note        String?  @db.VarChar(255)
+  createdById String   @db.Char(36)
+  createdAt   DateTime @default(now())
+
+  createdBy User @relation("CommissionRateCreatedBy", fields: [createdById], references: [id])
+
+  @@index([createdAt])
+  @@map("commission_rates")
 }
 
 model AuditLog {

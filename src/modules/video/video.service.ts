@@ -56,8 +56,9 @@ const raise = (d: Denial | null) => {
 /** The online visits of this visit's session (same doctor and start), in booking order: serials 1, 2, … */
 async function dayQueue(row: Row) {
   const rows = await prisma.appointment.findMany({
-    where: { doctorId: row.doctorId, type: 'ONLINE', status: { not: 'CANCELLED' }, startsAt: row.startsAt },
-    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    // unpaid bookings are not in the doctor's queue yet; the paid ones in payment order
+    where: { doctorId: row.doctorId, type: 'ONLINE', status: { notIn: ['CANCELLED', 'PENDING_PAYMENT'] }, startsAt: row.startsAt },
+    orderBy: [{ queuedAt: 'asc' }, { id: 'asc' }],
     select: {
       id: true,
       status: true,

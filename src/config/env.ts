@@ -100,7 +100,33 @@ const envSchema = z.object({
     .transform((value) => value === 'true'),
   PUSH_DISPATCH_INTERVAL_MS: z.coerce.number().int().min(500).default(15_000),
   REMINDER_JOB_INTERVAL_MS: z.coerce.number().int().min(500).default(60_000),
+
+  /**
+   * Online visit fees. sslcommerz: paid when booked, through SSLCommerz.
+   * fake: a stand-in gateway for development and tests. off: online visits
+   * are booked without payment (paid to the doctor directly).
+   */
+  PAYMENT_PROVIDER: z.enum(['sslcommerz', 'fake', 'off']).default('off'),
+  SSLC_STORE_ID: z.string().trim().optional(),
+  SSLC_STORE_PASSWORD: z.string().trim().optional(),
+  /** false: the SSLCommerz sandbox (test cards, no real money). */
+  SSLC_IS_LIVE: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((value) => value === 'true'),
+  /** How long an unpaid online booking keeps its place in the session. */
+  PAYMENT_TIMEOUT_MINUTES: z.coerce.number().int().min(5).max(60).default(15),
+  /** Where the patient's browser goes after paying: the app's deep link. */
+  PAYMENT_RETURN_URL: z.string().trim().min(1).default('mobile://payment-result'),
+  /** A paid online visit the doctor never started is refunded this long after its session ends. */
+  PAYMENT_NOT_SEEN_REFUND_HOURS: z.coerce.number().int().min(1).max(72).default(6),
+  PAYMENT_JOB_INTERVAL_MS: z.coerce.number().int().min(500).default(60_000),
 }).superRefine((e, ctx) => {
+  if (e.PAYMENT_PROVIDER === 'sslcommerz') {
+    for (const key of ['SSLC_STORE_ID', 'SSLC_STORE_PASSWORD', 'PUBLIC_API_URL'] as const) {
+      if (!e[key]) ctx.addIssue({ code: 'custom', path: [key], message: `${key} is required when PAYMENT_PROVIDER=sslcommerz` });
+    }
+  }
   if (e.STORAGE_DRIVER === 'cloudinary') {
     for (const key of ['CLOUDINARY_CLOUD_NAME', 'CLOUDINARY_API_KEY', 'CLOUDINARY_API_SECRET'] as const) {
       if (!e[key]) ctx.addIssue({ code: 'custom', path: [key], message: `${key} is required when STORAGE_DRIVER=cloudinary` });
@@ -118,6 +144,9 @@ const envSchema = z.object({
     }
     if (e.AI_PROVIDER === 'fake') {
       ctx.addIssue({ code: 'custom', path: ['AI_PROVIDER'], message: 'The fake AI provider is for development and tests only' });
+    }
+    if (e.PAYMENT_PROVIDER === 'fake') {
+      ctx.addIssue({ code: 'custom', path: ['PAYMENT_PROVIDER'], message: 'The fake payment gateway is for development and tests only' });
     }
     if (e.MALWARE_SCANNER === 'none' && !e.ALLOW_UNSCANNED_UPLOADS) {
       ctx.addIssue({

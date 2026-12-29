@@ -70,6 +70,8 @@ export function checkAction(
 
   switch (action) {
     case 'cancel':
+      // not paid yet: the patient (or an admin) can let the place go at any time; the doctor does not see it
+      if (s === 'PENDING_PAYMENT') return actor === 'DOCTOR' ? notYours('This booking is not paid yet') : null;
       if (actor === 'PATIENT') {
         if (s !== 'REQUESTED' && s !== 'CONFIRMED') return badStatus('cancel');
         if (minutesToStart < SchedulingPolicy.PATIENT_CHANGE_CUTOFF_MINUTES) {

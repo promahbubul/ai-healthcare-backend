@@ -3,6 +3,7 @@ import { env } from '../config/env.js';
 import { processDueDoses } from '../modules/medication-reminders/medication-reminder.service.js';
 import { createAppointmentReminders } from '../modules/notifications/appointment-reminders.js';
 import { dispatchPendingPush } from '../modules/notifications/push-dispatcher.js';
+import { runPaymentJobs } from '../modules/payments/payment.service.js';
 import { runCleanup } from './cleanup.js';
 
 /**
@@ -20,6 +21,7 @@ const jobs: Job[] = [
   { name: 'medication-reminders', intervalMs: env.REMINDER_JOB_INTERVAL_MS, run: () => processDueDoses() },
   { name: 'appointment-reminders', intervalMs: env.REMINDER_JOB_INTERVAL_MS, run: () => createAppointmentReminders() },
   { name: 'push-dispatch', intervalMs: env.PUSH_DISPATCH_INTERVAL_MS, run: () => dispatchPendingPush() },
+  { name: 'payments', intervalMs: env.PAYMENT_JOB_INTERVAL_MS, run: () => runPaymentJobs() },
   { name: 'cleanup', intervalMs: 60 * 60_000, run: () => runCleanup() },
 ];
 

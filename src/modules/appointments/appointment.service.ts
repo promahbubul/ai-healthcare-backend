@@ -15,6 +15,9 @@ import { lockSessionAndCheck, requireOpenSession, serialsFor } from '../scheduli
 import { ACTIVE_APPOINTMENT_STATUSES } from '../scheduling/scheduling.policy.js';
 import { claimSlot, releasePatientHolds, releaseSlot } from '../scheduling/slot.service.js';
 import * as video from '../video/video.service.js';
+import * as payments from '../payments/payment.service.js';
+import { REFUND_REASONS } from '../payments/payment.policy.js';
+import { env } from '../../config/env.js';
 import { allowedActions, checkAction, type Actor, type AppointmentAction } from './appointment.rules.js';
 import type { BookAppointmentInput } from './appointment.schema.js';
 
@@ -34,6 +37,7 @@ const appointmentInclude = {
   },
   clinic: { select: { id: true, name: true, address: true, city: true, phone: true } },
   videoMeeting: { select: { joinUrl: true } },
+  payments: { select: payments.appointmentPaymentSelect, orderBy: { createdAt: 'desc' }, take: 5 },
   consultation: {
     select: {
       id: true,
@@ -92,6 +96,8 @@ function toView(row: AppointmentRow, actor: Actor, serials?: Map<string, number>
       sex: row.patient.sex,
     },
     clinic: row.clinic,
+    /** online visits paid in the app: amount, how it stands, and while unpaid where to pay (patient) */
+    payment: payments.paymentView(row.payments, actor, row.paymentDueAt),
     /** online visits: whether the doctor has opened the call (details at /appointments/:id/video) */
     video: row.type === 'ONLINE' ? { ready: !!row.videoMeeting?.joinUrl } : null,
     consultation: row.consultation
@@ -223,15 +229,19 @@ async function assertNotInSession(
   window: { startsAt: Date; endsAt: Date },
   excludeId?: string,
 ) {
-  const mine = await db.appointment.count({
+  const mine = await db.appointment.findFirst({
     where: {
       patientId,
       doctorId,
-      status: { in: [...ACTIVE_APPOINTMENT_STATUSES] },
+      status: { in: [...ACTIVE_APPOINTMENT_STATUSES, 'PENDING_PAYMENT'] },
       startsAt: { gte: window.startsAt, lt: window.endsAt },
       ...(excludeId ? { NOT: { id: excludeId } } : {}),
     },
+    select: { id: true, status: true },
   });
+  if (mine?.status === 'PENDING_PAYMENT') {
+    throw new AppError(409, 'PAYMENT_PENDING', 'You already booked this session. Complete the payment to keep your place', { appointmentId: mine.id });
+  }
   if (mine) throw AppError.conflict('You already have a serial in this session', 'ALREADY_IN_QUEUE');
 }
 
@@ -259,8 +269,11 @@ async function bookSession(userId: string, patientId: string, input: BookAppoint
   }
   const clinicId = await resolveClinic(rule.doctorId, rule.type, input.clinicId);
   const now = new Date();
+  // Online visits are paid when booked: the place is held until paymentDueAt, the serial comes with the payment.
+  const mustPay = rule.type === 'ONLINE' && payments.paymentsEnabled() && Number(doctor.consultationFee ?? 0) > 0;
+  const status: AppointmentStatus = mustPay ? 'PENDING_PAYMENT' : 'CONFIRMED';
 
-  const appointment = await prisma.$transaction(async (tx) => {
+  const { appointment, paymentId } = await prisma.$transaction(async (tx) => {
     await lockSessionAndCheck(tx, rule.doctorId, view, rule.maxPatients);
     await assertNotInSession(tx, patientId, rule.doctorId, view);
     const created = await tx.appointment.create({
@@ -269,19 +282,21 @@ async function bookSession(userId: string, patientId: string, input: BookAppoint
         doctorId: rule.doctorId,
         clinicId,
         type: rule.type,
-        status: 'CONFIRMED',
+        status,
         startsAt: view.startsAt,
         endsAt: view.endsAt,
         timezone: rule.timezone,
         feeAmount: doctor.consultationFee,
         currency: doctor.currency,
         reason: input.reason ?? null,
-        confirmedAt: now,
+        confirmedAt: mustPay ? null : now,
+        paymentDueAt: mustPay ? new Date(now.getTime() + env.PAYMENT_TIMEOUT_MINUTES * 60_000) : null,
       },
     });
     if (rule.type === 'ONLINE') {
       await tx.videoMeeting.create({ data: { appointmentId: created.id, patientEmail: input.videoEmail! } });
     }
+    const attempt = mustPay ? await payments.createAttempt(tx, created) : null;
     await recordAudit(
       {
         actorId: userId,
@@ -289,17 +304,52 @@ async function bookSession(userId: string, patientId: string, input: BookAppoint
         resourceType: 'appointment',
         resourceId: created.id,
         ip,
-        metadata: { status: 'CONFIRMED', sessionId: rule.id, date: input.date },
+        metadata: { status, sessionId: rule.id, date: input.date },
       },
       tx,
     );
-    const data = { appointmentId: created.id };
-    await notify(tx, doctor.userId, 'APPOINTMENT_BOOKED', ...N.booked, data);
-    await notify(tx, userId, 'APPOINTMENT_CONFIRMED', ...N.confirmed, data);
-    return created;
+    // An unpaid booking is not the doctor's business yet: both are told once it is paid.
+    if (!mustPay) {
+      const data = { appointmentId: created.id };
+      await notify(tx, doctor.userId, 'APPOINTMENT_BOOKED', ...N.booked, data);
+      await notify(tx, userId, 'APPOINTMENT_CONFIRMED', ...N.confirmed, data);
+    }
+    return { appointment: created, paymentId: attempt?.id ?? null };
   });
 
+  if (paymentId) await openGatewayOrRelease(appointment.id, paymentId);
   return detail(appointment.id, 'PATIENT');
+}
+
+/** The gateway would not open: give the place back at once rather than hold it for nothing. */
+async function openGatewayOrRelease(appointmentId: string, paymentId: string) {
+  try {
+    await payments.openGateway(paymentId);
+  } catch (err) {
+    await prisma.appointment.updateMany({
+      where: { id: appointmentId, status: 'PENDING_PAYMENT' },
+      data: { status: 'CANCELLED', cancelledAt: new Date(), cancellationReason: 'Payment could not be started', paymentDueAt: null },
+    });
+    throw err;
+  }
+}
+
+/**
+ * Patient: a new payment page for an unpaid booking, while its place is still
+ * held (the first page was closed, or the payment failed).
+ */
+export async function retryPayment(auth: AuthContext, id: string) {
+  const { row, actor } = await loadForActor(auth, id);
+  if (actor !== 'PATIENT') throw AppError.notFound('Appointment');
+  if (row.status !== 'PENDING_PAYMENT') {
+    throw AppError.conflict(row.status === 'CANCELLED' ? 'This booking was released. Please book again' : 'This visit is already paid', 'NOT_AWAITING_PAYMENT');
+  }
+  if (!row.paymentDueAt || row.paymentDueAt <= new Date()) {
+    throw AppError.conflict('The time to pay has run out. Please book again', 'PAYMENT_EXPIRED');
+  }
+  const attempt = await prisma.$transaction((tx) => payments.createAttempt(tx, row));
+  await payments.openGateway(attempt.id);
+  return detail(row.id, actor);
 }
 
 // ─────────────────────────── Patient ───────────────────────────
@@ -342,6 +392,9 @@ export async function book(userId: string, input: BookAppointmentInput, ip?: str
 
   // Older clients: a held slot or a time.
   const type = input.type!;
+  if (type === 'ONLINE' && payments.paymentsEnabled()) {
+    throw AppError.badRequest('Book an online visit by choosing a session, so it can be paid', [{ path: 'sessionId', message: 'Required' }]);
+  }
   let doctorId: string;
   let startsAt: Date;
 
@@ -521,24 +574,32 @@ export async function cancel(auth: AuthContext, id: string, reason: string | und
     ]);
   }
 
-  await prisma.$transaction(async (tx) => {
+  const refundIds = await prisma.$transaction(async (tx) => {
     await transition(tx, row, {
       status: 'CANCELLED',
       cancelledAt: new Date(),
       cancelledById: auth.userId,
       cancellationReason: reason ?? null,
       slotId: null,
+      paymentDueAt: null,
     });
     if (row.slotId) await releaseSlot(tx, row.slotId);
+    // A paid fee goes back in full; an unpaid attempt is just cancelled.
+    const refundReason =
+      actor === 'PATIENT' ? REFUND_REASONS.patientCancelled : actor === 'DOCTOR' ? REFUND_REASONS.doctorCancelled : REFUND_REASONS.adminCancelled;
+    const refunds = await payments.onAppointmentCancelled(tx, row.id, refundReason);
     await recordAudit(
       { actorId: auth.userId, action: 'APPOINTMENT_CANCELLED', resourceType: 'appointment', resourceId: row.id, ip, metadata: { by: actor } },
       tx,
     );
     const data = { appointmentId: row.id };
     if (actor !== 'PATIENT') await notify(tx, row.patient.userId, 'APPOINTMENT_CANCELLED', ...N.cancelled, data);
-    if (actor !== 'DOCTOR') await notify(tx, row.doctor.userId, 'APPOINTMENT_CANCELLED', ...N.cancelled, data);
+    // the doctor never heard of an unpaid booking
+    if (actor !== 'DOCTOR' && row.status !== 'PENDING_PAYMENT') await notify(tx, row.doctor.userId, 'APPOINTMENT_CANCELLED', ...N.cancelled, data);
+    return refunds;
   });
   await video.clearLink(row.id);
+  await payments.processRefunds(refundIds);
 
   return detail(row.id, actor);
 }
@@ -640,7 +701,8 @@ export async function addNote(auth: AuthContext, id: string, note: string, ip?: 
 const FINISHED: AppointmentStatus[] = ['COMPLETED', 'CANCELLED', 'NO_SHOW'];
 
 function scopeWhere(scope: 'upcoming' | 'past' | 'all', now: Date): Prisma.AppointmentWhereInput {
-  if (scope === 'upcoming') return { endsAt: { gte: now }, status: { in: [...ACTIVE_APPOINTMENT_STATUSES] } };
+  // the patient's upcoming visits include one still to pay (doctor lists leave those out)
+  if (scope === 'upcoming') return { endsAt: { gte: now }, status: { in: [...ACTIVE_APPOINTMENT_STATUSES, 'PENDING_PAYMENT'] } };
   if (scope === 'past') return { OR: [{ endsAt: { lt: now } }, { status: { in: FINISHED } }] };
   return {};
 }
@@ -651,7 +713,7 @@ async function list(where: Prisma.AppointmentWhereInput, ascending: boolean, act
       where,
       include: appointmentInclude,
       // same session: serial order
-      orderBy: [{ startsAt: ascending ? 'asc' : 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
+      orderBy: [{ startsAt: ascending ? 'asc' : 'desc' }, { queuedAt: 'asc' }, { id: 'asc' }],
       ...toSkipTake(pagination),
     }),
     prisma.appointment.count({ where }),
@@ -680,7 +742,8 @@ export async function listForDoctor(
   query: { scope: 'upcoming' | 'past' | 'all'; date?: string | undefined; status?: AppointmentStatus | undefined } & Pagination,
 ) {
   const doctor = await getOwnDoctorProfile(userId);
-  const conditions: Prisma.AppointmentWhereInput[] = [{ doctorId: doctor.id }];
+  // An unpaid booking is not on the doctor's list until it is paid.
+  const conditions: Prisma.AppointmentWhereInput[] = [{ doctorId: doctor.id }, { status: { not: 'PENDING_PAYMENT' } }];
 
   if (query.date) {
     // A "day" is the doctor's local day, not the UTC day.

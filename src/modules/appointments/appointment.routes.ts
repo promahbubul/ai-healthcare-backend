@@ -68,6 +68,12 @@ appointmentRouter.post('/:id/cancel', async (req: Request, res: Response) => {
   res.json({ success: true, data: await service.cancel(requireAuth(req), id, body.reason, req.ip) });
 });
 
+// Patient: pay again for an unpaid online booking (the first payment page was closed or failed).
+appointmentRouter.post('/:id/payment', authorize('PATIENT'), async (req: Request, res: Response) => {
+  const { id } = parse(uuidParam, req.params);
+  res.json({ success: true, data: await service.retryPayment(requireAuth(req), id) });
+});
+
 appointmentRouter.post('/:id/check-in', async (req: Request, res: Response) => {
   const { id } = parse(uuidParam, req.params);
   res.json({ success: true, data: await service.checkIn(requireAuth(req), id, req.ip) });

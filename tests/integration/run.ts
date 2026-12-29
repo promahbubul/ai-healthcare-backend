@@ -4,6 +4,8 @@
  * 1. Starts the API on INTEGRATION_PORT (default 5055) against TEST_DATABASE_URL.
  * 2. Runs api.integration.ts against it.
  * 3. Stops the server.
+ * 4. Starts a second server on the next port with the fake payment gateway and
+ *    runs payments.integration.ts (paid online visits, refunds, commission).
  *
  * Needs in .env: TEST_DATABASE_URL (database name must contain "_test", migrated and seeded
  * with `npm run db:seed`), SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD.
@@ -61,11 +63,11 @@ function stop(child: ChildProcess) {
   }
 }
 
-async function waitUntilReady(server: ChildProcess) {
+async function waitUntilReady(server: ChildProcess, url = baseUrl) {
   for (let i = 0; i < 60; i++) {
     if (server.exitCode !== null) return false;
     try {
-      if ((await fetch(`${baseUrl}/health/ready`)).ok) return true;
+      if ((await fetch(`${url}/health/ready`)).ok) return true;
     } catch {
       /* not listening yet */
     }
@@ -92,8 +94,38 @@ if (!(await waitUntilReady(server))) {
   process.exit(3);
 }
 
-const test = spawn(process.execPath, [tsx, 'tests/integration/api.integration.ts'], { env, stdio: 'inherit' });
-const code: number = await new Promise((resolve) => test.on('exit', (c) => resolve(c ?? 1)));
+const runTest = async (file: string, testEnv: NodeJS.ProcessEnv) => {
+  const test = spawn(process.execPath, [tsx, file], { env: testEnv, stdio: 'inherit' });
+  return new Promise<number>((resolve) => test.on('exit', (c) => resolve(c ?? 1)));
+};
+
+const code = await runTest('tests/integration/api.integration.ts', env);
 stop(server);
 console.log(`Server log: ${logFile}`);
-process.exit(code);
+
+// Paid online visits: a second server with the fake payment gateway and a fast payment job.
+const payPort = String(Number(port) + 1);
+const payBase = `http://localhost:${payPort}`;
+const payLog = path.join(tmpdir(), `ai-healthcare-integration-payments-${Date.now()}.log`);
+const payEnv: NodeJS.ProcessEnv = {
+  ...env,
+  PORT: payPort,
+  PUBLIC_API_URL: payBase,
+  PAYMENT_PROVIDER: 'fake',
+  PAYMENT_JOB_INTERVAL_MS: '1000',
+  INTEGRATION_BASE_URL: payBase,
+  INTEGRATION_SERVER_LOG: payLog,
+};
+const payOut = openSync(payLog, 'w');
+const payServer = spawn(process.execPath, [tsx, 'src/server.ts'], { env: payEnv, stdio: ['ignore', payOut, payOut] });
+process.on('exit', () => stop(payServer));
+let payCode = 3;
+if (await waitUntilReady(payServer, payBase)) {
+  console.log('\n── Paid online visits ──');
+  payCode = await runTest('tests/integration/payments.integration.ts', payEnv);
+} else {
+  console.error(`The payments server did not start. Log: ${payLog}`);
+}
+stop(payServer);
+console.log(`Payments server log: ${payLog}`);
+process.exit(code || payCode);

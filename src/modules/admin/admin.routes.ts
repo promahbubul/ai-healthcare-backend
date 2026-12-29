@@ -11,6 +11,7 @@ import { featureFlagAdminRouter } from '../feature-flags/feature-flag.routes.js'
 import { deletionAdminRouter } from '../privacy/privacy.routes.js';
 import { SERIES_METRICS, summary, timeSeries, toCsv } from '../reports/report.service.js';
 import { supportStaffRouter } from '../support/support.routes.js';
+import { paymentAdminRouter } from '../payments/payment.routes.js';
 import { isValidTimeZone } from '../../common/utils/time.js';
 import * as service from './admin.service.js';
 import { checkCredential, credentialDownloadUrl } from '../doctors/credential.service.js';
@@ -106,6 +107,7 @@ adminRouter.use('/ai', aiAdminRouter);
 adminRouter.use('/clinics', clinicAdminRouter);
 adminRouter.use('/feature-flags', featureFlagAdminRouter);
 adminRouter.use('/deletion-requests', deletionAdminRouter);
+adminRouter.use('/payments', paymentAdminRouter);
 
 adminRouter.get('/overview', async (_req: Request, res: Response) => {
   res.json({ success: true, data: await service.overview() });
