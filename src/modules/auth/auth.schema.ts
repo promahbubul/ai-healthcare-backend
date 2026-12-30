@@ -9,6 +9,12 @@ export const registerSchema = z
     password: passwordSchema,
     role: z.enum(['PATIENT', 'DOCTOR']).default('PATIENT'),
     acceptedTermsVersion: z.string().trim().min(1).max(20),
+    /** patients: saved on the new profile (YYYY-MM-DD) */
+    dateOfBirth: z.iso
+      .date()
+      .refine((value) => new Date(value) <= new Date(), 'Date of birth cannot be in the future')
+      .optional(),
+    sex: z.string().trim().min(1).max(30).optional(),
   })
   .refine((data) => data.email || data.phone, {
     message: 'Either email or phone is required',

@@ -317,10 +317,15 @@ r = await call('GET', '/admin/sms', { token: ST });
 check('support staff without settings.manage cannot open SMS settings → 403', r.status === 403, r.body);
 
 const testPhone = phoneOf();
-r = await call('POST', '/auth/register', { body: { fullName: 'Sms Test', phone: testPhone, email: `sms-${stamp}@example.com`, password: PW, role: 'PATIENT', acceptedTermsVersion: '2026-12-v2' } });
+r = await call('POST', '/auth/register', { body: { fullName: 'Sms Test', phone: testPhone, email: `sms-${stamp}@example.com`, password: PW, role: 'PATIENT', acceptedTermsVersion: '2026-12-v2', dateOfBirth: '1990-05-17', sex: 'female' } });
 check('register with phone and email → code goes to the phone; test mode says so', ok(r, 201) && r.body.data.identifier === testPhone && r.body.data.testCode === '123456', r.body);
 r = await call('POST', '/auth/verify-otp', { body: { identifier: testPhone, code: '123456' } });
 check('the fixed code 123456 verifies the number in test mode', ok(r) && !!r.body.data.accessToken, r.body);
+const smsToken = r.body?.data?.accessToken;
+r = await call('GET', '/patients/me', { token: smsToken });
+check('date of birth and sex from the sign-up form are on the profile', ok(r) && String(r.body.data.dateOfBirth).startsWith('1990-05-17') && r.body.data.sex === 'female', r.body);
+r = await call('POST', '/auth/register', { body: { fullName: 'Future Born', phone: phoneOf(), password: PW, role: 'PATIENT', acceptedTermsVersion: '2026-12-v2', dateOfBirth: '2999-01-01' } });
+check('sign-up with a date of birth in the future → 400', r.status === 400, r.body);
 const verified = await prisma.user.findFirst({ where: { phone: testPhone }, select: { phoneVerifiedAt: true, status: true } });
 check('…the number is marked verified and the account active', !!verified?.phoneVerifiedAt && verified.status === 'ACTIVE', verified);
 

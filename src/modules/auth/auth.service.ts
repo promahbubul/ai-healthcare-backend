@@ -103,11 +103,22 @@ export async function register(input: RegisterInput, ctx: RequestContext) {
   }
 
   const passwordHash = await hashPassword(input.password);
+  // a patient's date of birth and sex from the sign-up form
+  const patientDetails = {
+    ...(input.dateOfBirth ? { dateOfBirth: new Date(`${input.dateOfBirth}T00:00:00.000Z`) } : {}),
+    ...(input.sex ? { sex: input.sex } : {}),
+  };
 
   const user = unfinished
     ? await prisma.user.update({
         where: { id: unfinished.id },
-        data: { fullName: input.fullName, email: input.email ?? null, phone: input.phone ?? null, passwordHash },
+        data: {
+          fullName: input.fullName,
+          email: input.email ?? null,
+          phone: input.phone ?? null,
+          passwordHash,
+          ...(input.role === 'PATIENT' ? { patientProfile: { update: patientDetails } } : {}),
+        },
         select: { id: true },
       })
     : await prisma.$transaction(async (tx) => {
@@ -118,7 +129,7 @@ export async function register(input: RegisterInput, ctx: RequestContext) {
         phone: input.phone ?? null,
         passwordHash,
         roles: { create: { role: input.role } },
-        ...(input.role === 'PATIENT' ? { patientProfile: { create: {} } } : { doctorProfile: { create: {} } }),
+        ...(input.role === 'PATIENT' ? { patientProfile: { create: patientDetails } } : { doctorProfile: { create: {} } }),
       },
       select: { id: true, patientProfile: { select: { id: true } } },
     });
