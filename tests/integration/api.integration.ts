@@ -428,7 +428,7 @@ check('DELETE /doctors/me/time-off/:id', ok(r, 204), r.body);
 
 r = await call('GET', `/doctors?q=${encodeURIComponent('Full doc')}`, { token: P.token });
 check('GET /doctors finds the approved doctor', ok(r) && JSON.stringify(r.body).includes(doctorId), r.body);
-r = await call('GET', `/doctors?specialtyId=${specialtyId}&maxFee=1000&language=BN`, { token: P.token });
+r = await call('GET', `/doctors?specialtyId=${specialtyId}&maxFee=1000&language=BN&q=${encodeURIComponent('Full doc')}`, { token: P.token });
 check('GET /doctors with specialty, fee and language filters', ok(r) && JSON.stringify(r.body).includes(doctorId), r.body);
 r = await call('GET', `/doctors/${doctorId}`, { token: P.token });
 check('GET /doctors/:id', ok(r) && r.body.data.id === doctorId, r.body);

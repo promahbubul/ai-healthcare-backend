@@ -16,6 +16,7 @@ import { paymentAdminRouter } from '../payments/payment.routes.js';
 import { specialtyAdminRouter } from '../specialties/specialty.routes.js';
 import { templateAdminRouter } from '../notification-templates/template.routes.js';
 import { settingsAdminRouter } from '../settings/settings.routes.js';
+import { smsAdminRouter } from '../sms/sms.routes.js';
 import { isValidTimeZone } from '../../common/utils/time.js';
 import * as service from './admin.service.js';
 import { prisma } from '../../database/prisma.js';
@@ -122,6 +123,7 @@ adminRouter.use('/payments', paymentAdminRouter);
 adminRouter.use('/specialties', specialtyAdminRouter);
 adminRouter.use('/notification-templates', templateAdminRouter);
 adminRouter.use('/settings', settingsAdminRouter);
+adminRouter.use('/sms', smsAdminRouter);
 
 adminRouter.get('/overview', async (_req: Request, res: Response) => {
   res.json({ success: true, data: await service.overview() });

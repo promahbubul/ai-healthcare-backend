@@ -3,7 +3,7 @@ import argon2 from 'argon2';
 import { AppError } from '../../common/errors/app-error.js';
 import { logger } from '../../common/logger/logger.js';
 import { hashIp } from '../../common/utils/crypto.js';
-import { env } from '../../config/env.js';
+import { env, isProduction } from '../../config/env.js';
 import { prisma, type Tx } from '../../database/prisma.js';
 import type { RoleName } from '../../generated/prisma/enums.js';
 import { recordAudit } from '../audit-logs/audit-log.service.js';
@@ -13,7 +13,8 @@ import { notify } from '../notifications/notification.service.js';
 import { TERMS_PURPOSE, TERMS_VERSION } from '../patients/consent.policy.js';
 import { recordConsent } from '../patients/consent.service.js';
 import type { RegisterInput } from './auth.schema.js';
-import { consumeOtp, issueOtp } from './otp.service.js';
+import { consumeOtp, isPhone, issueOtp } from './otp.service.js';
+import { smsLive } from '../sms/sms.service.js';
 import { MFA_TOKEN_TTL_SECONDS, createRefreshToken, hashRefreshToken, signAccessToken, signMfaToken } from './token.service.js';
 
 const MAX_FAILED_LOGINS = 5;
@@ -84,19 +85,32 @@ export async function loadRoles(userId: string, tx: Tx = prisma): Promise<RoleNa
 // ─────────────────────────── Registration ───────────────────────────
 
 export async function register(input: RegisterInput, ctx: RequestContext) {
-  const existing = await prisma.user.findFirst({
+  const existing = await prisma.user.findMany({
     where: {
       OR: [...(input.email ? [{ email: input.email }] : []), ...(input.phone ? [{ phone: input.phone }] : [])],
     },
-    select: { id: true },
+    select: { id: true, status: true, roles: { select: { role: true } } },
+    take: 2,
   });
-  if (existing) {
+  // A sign-up that was never verified (e.g. the code did not arrive) can be started again with
+  // the same number: the details are replaced and a new code is sent. Verified accounts cannot.
+  const unfinished =
+    existing.length === 1 && existing[0]!.status === 'PENDING_VERIFICATION' && existing[0]!.roles.some((r) => r.role === input.role)
+      ? existing[0]!
+      : null;
+  if (existing.length && !unfinished) {
     throw AppError.conflict('An account with this email or phone already exists', 'ACCOUNT_EXISTS');
   }
 
   const passwordHash = await hashPassword(input.password);
 
-  const user = await prisma.$transaction(async (tx) => {
+  const user = unfinished
+    ? await prisma.user.update({
+        where: { id: unfinished.id },
+        data: { fullName: input.fullName, email: input.email ?? null, phone: input.phone ?? null, passwordHash },
+        select: { id: true },
+      })
+    : await prisma.$transaction(async (tx) => {
     const created = await tx.user.create({
       data: {
         fullName: input.fullName,
@@ -135,10 +149,17 @@ export async function register(input: RegisterInput, ctx: RequestContext) {
     return created;
   });
 
-  const destination = input.email ?? input.phone!;
-  await issueOtp(destination, 'REGISTRATION');
+  // the phone number when given (verified by SMS), else the email
+  const destination = input.phone ?? input.email!;
+  const sent = await issueOtp(destination, 'REGISTRATION');
 
-  return { userId: user.id, verificationSentTo: maskDestination(destination), identifier: destination };
+  return {
+    userId: user.id,
+    verificationSentTo: maskDestination(destination),
+    identifier: destination,
+    // TEST mode (no SMS gateway yet): the app shows the fixed code to type
+    ...(sent.testCode ? { testCode: sent.testCode } : {}),
+  };
 }
 
 export async function verifyRegistration(identifier: string, code: string, ctx: RequestContext) {
@@ -392,6 +413,10 @@ export async function revokeSession(userId: string, sessionId: string, ctx: Requ
 // ─────────────────────────── Passwords ───────────────────────────
 
 export async function forgotPassword(identifier: string) {
+  // Checked before looking up the account, so the answer never shows whether it exists.
+  if (isProduction && isPhone(identifier) && !(await smsLive())) {
+    throw AppError.serviceUnavailable('Password reset by SMS is not available yet. Please contact support.');
+  }
   const user = await prisma.user.findFirst({ where: identifierWhere(identifier), select: { status: true } });
   if (!user || user.status === 'DEACTIVATED' || user.status === 'SUSPENDED') return;
   try {

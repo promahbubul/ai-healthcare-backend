@@ -61,6 +61,7 @@ const RULES: Rule[] = [
   { prefix: '/roles', permission: 'roles.manage' },
   { prefix: '/roles/me', permission: null },
   { prefix: '/settings', permission: 'settings.manage' },
+  { prefix: '/sms', permission: 'settings.manage' },
   { prefix: '/feature-flags', permission: 'settings.manage' },
   { prefix: '/payments', permission: 'payments.manage' },
   { prefix: '/deletion-requests', permission: 'privacy.manage' },

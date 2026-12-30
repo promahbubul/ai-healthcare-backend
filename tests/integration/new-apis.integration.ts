@@ -305,6 +305,90 @@ check('a patient is kept out of the dashboard → 403', r.status === 403, r.body
 // back to the defaults for the next run
 await prisma.rolePermission.deleteMany({ where: { role: 'SUPPORT' } });
 
+// ═════════ SMS: test mode (fixed code) until the admin switches a gateway on ═════════
+const savedSms = await prisma.systemSetting.findUnique({ where: { key: 'sms_gateway' } });
+await prisma.systemSetting.deleteMany({ where: { key: 'sms_gateway' } });
+const phoneOf = () => `+88019${String(Date.now()).slice(-8)}`;
+r = await call('GET', '/admin/sms', { token: A });
+check('GET /admin/sms → TEST mode with the fixed code, no secrets', ok(r) && r.body.data.mode === 'TEST' && r.body.data.testCode === '123456' && r.body.data.hasApiKey === false && !('apiKeyEnc' in r.body.data), r.body);
+r = await call('GET', '/config');
+check('GET /config tells the app phone codes are in test mode', ok(r) && r.body.data.phoneCodes?.sms === false && r.body.data.phoneCodes?.testCode === '123456', r.body);
+r = await call('GET', '/admin/sms', { token: ST });
+check('support staff without settings.manage cannot open SMS settings → 403', r.status === 403, r.body);
+
+const testPhone = phoneOf();
+r = await call('POST', '/auth/register', { body: { fullName: 'Sms Test', phone: testPhone, email: `sms-${stamp}@example.com`, password: PW, role: 'PATIENT', acceptedTermsVersion: '2026-12-v2' } });
+check('register with phone and email → code goes to the phone; test mode says so', ok(r, 201) && r.body.data.identifier === testPhone && r.body.data.testCode === '123456', r.body);
+r = await call('POST', '/auth/verify-otp', { body: { identifier: testPhone, code: '123456' } });
+check('the fixed code 123456 verifies the number in test mode', ok(r) && !!r.body.data.accessToken, r.body);
+const verified = await prisma.user.findFirst({ where: { phone: testPhone }, select: { phoneVerifiedAt: true, status: true } });
+check('…the number is marked verified and the account active', !!verified?.phoneVerifiedAt && verified.status === 'ACTIVE', verified);
+
+const gateway = {
+  provider: 'Test gateway',
+  method: 'GET',
+  url: `${BASE}/health`,
+  bodyType: 'FORM',
+  params: [
+    { name: 'key', value: '{apiKey}' },
+    { name: 'to', value: '{to}' },
+    { name: 'text', value: '{message}' },
+  ],
+  headers: [],
+  phoneFormat: 'COUNTRY',
+  senderId: 'AIHealth',
+  successContains: '',
+  template: 'Your AI Healthcare code is {code}. It expires in {minutes} minutes.',
+};
+r = await call('PUT', '/admin/sms', { token: A, body: { ...gateway, mode: 'SMS', reason: 'Gateway bought' } });
+check('turning SMS on without the API key → 400', r.status === 400, r.body);
+r = await call('PUT', '/admin/sms', { token: A, body: { ...gateway, params: gateway.params.slice(0, 1), apiKey: 'secret-key-xyz', mode: 'SMS', reason: 'Gateway bought' } });
+check('turning SMS on without {to} and {message} → 400', r.status === 400, r.body);
+r = await call('PUT', '/admin/sms', { token: A, body: { ...gateway, apiKey: 'secret-key-xyz', mode: 'TEST', reason: 'Gateway details' } });
+check('PUT /admin/sms saves the gateway; the key is kept but never returned', ok(r) && r.body.data.hasApiKey === true && !JSON.stringify(r.body).includes('secret-key-xyz'), r.body);
+const stored = await prisma.systemSetting.findUnique({ where: { key: 'sms_gateway' } });
+check('…the API key is stored encrypted', !!stored && !JSON.stringify(stored.value).includes('secret-key-xyz'), stored?.value);
+r = await call('POST', '/admin/sms/test', { token: A, body: { phone: '+8801712345678' } });
+check('POST /admin/sms/test sends one message through the gateway', ok(r) && r.body.data.ok === true && r.body.data.status === 200, r.body);
+r = await call('POST', '/admin/sms/test', { token: A, body: { phone: '+12025550100' } });
+check('test message only to a Bangladeshi number → 400', r.status === 400, r.body);
+r = await call('PUT', '/admin/sms', { token: A, body: { ...gateway, mode: 'SMS', reason: 'Gateway works, go live' } });
+check('turning SMS on keeps the saved key', ok(r) && r.body.data.mode === 'SMS' && r.body.data.hasApiKey === true, r.body);
+r = await call('GET', '/config');
+check('GET /config with SMS on → no test code', ok(r) && r.body.data.phoneCodes?.sms === true && !r.body.data.phoneCodes?.testCode, r.body);
+
+const livePhone = phoneOf();
+await sleep(5);
+r = await call('POST', '/auth/register', { body: { fullName: 'Sms Live', phone: livePhone, password: PW, role: 'PATIENT', acceptedTermsVersion: '2026-12-v2' } });
+check('with SMS on, registration sends a real code (no test code in the answer)', ok(r, 201) && !r.body.data.testCode, r.body);
+await sleep(300);
+const liveCode = otpFor(livePhone);
+check('…the code is random', !!liveCode, liveCode);
+if (liveCode !== '123456') {
+  r = await call('POST', '/auth/verify-otp', { body: { identifier: livePhone, code: '123456' } });
+  check('…and 123456 no longer works', r.status === 400, r.body);
+}
+r = await call('POST', '/auth/verify-otp', { body: { identifier: livePhone, code: liveCode } });
+check('…the code sent by SMS verifies the number', ok(r) && !!r.body.data.accessToken, r.body);
+
+const badGateway = { ...gateway, url: `${BASE}/no-such-path` };
+r = await call('PUT', '/admin/sms', { token: A, body: { ...badGateway, mode: 'SMS', reason: 'Wrong URL on purpose' } });
+const failPhone = phoneOf();
+await sleep(5);
+r = await call('POST', '/auth/register', { body: { fullName: 'Sms Fail', phone: failPhone, password: PW, role: 'PATIENT', acceptedTermsVersion: '2026-12-v2' } });
+check('a gateway that refuses → 503 with a message to try again', r.status === 503, r.body);
+r = await call('PUT', '/admin/sms', { token: A, body: { ...gateway, mode: 'TEST', reason: 'Back to test mode' } });
+r = await call('POST', '/auth/register', { body: { fullName: 'Sms Fail Again', phone: failPhone, password: PW, role: 'PATIENT', acceptedTermsVersion: '2026-12-v2' } });
+check('signing up again after a failed SMS works right away (no "account exists", no wait)', ok(r, 201) && r.body.data.testCode === '123456', r.body);
+r = await call('POST', '/auth/verify-otp', { body: { identifier: failPhone, code: '123456' } });
+check('…and the number is verified', ok(r) && !!r.body.data.accessToken, r.body);
+r = await call('POST', '/auth/register', { body: { fullName: 'Someone Else', phone: failPhone, password: PW, role: 'PATIENT', acceptedTermsVersion: '2026-12-v2' } });
+check('a verified number cannot be signed up again → 409', r.status === 409, r.body);
+
+// back to how it was before this run
+await prisma.systemSetting.deleteMany({ where: { key: 'sms_gateway' } });
+if (savedSms) await prisma.systemSetting.create({ data: { key: savedSms.key, value: savedSms.value as never, updatedById: savedSms.updatedById } });
+
 console.log(`\nNew APIs: ${pass} passed, ${failed.length} failed`);
 if (failed.length) console.log('Failed:\n - ' + failed.join('\n - '));
 await prisma.$disconnect();

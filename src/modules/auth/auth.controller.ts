@@ -50,7 +50,8 @@ export async function register(req: Request, res: Response) {
   const result = await authService.register(body, ctx(req));
   res.status(201).json({
     success: true,
-    data: { userId: result.userId, verificationSentTo: result.verificationSentTo },
+    // identifier: where the code went (the phone when given); testCode only while SMS is off
+    data: result,
     message: 'Account created. Enter the verification code to activate it',
   });
 }

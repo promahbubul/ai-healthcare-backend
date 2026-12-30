@@ -2,6 +2,7 @@ import { AppError } from '../../common/errors/app-error.js';
 import { prisma } from '../../database/prisma.js';
 import { recordAudit } from '../audit-logs/audit-log.service.js';
 import { publicSettings } from '../settings/settings.service.js';
+import { smsLive, TEST_OTP_CODE } from '../sms/sms.service.js';
 
 /**
  * Flags the backend itself acts on. Their defaults apply until an admin
@@ -146,6 +147,8 @@ export async function clientConfig() {
     flags[key] = row?.enabled ?? SERVER_FLAGS[key].default;
   }
   for (const r of rows) if (!isServerFlag(r.key) && r.clientVisible) flags[r.key] = r.enabled;
+  // how sign-up codes reach a phone: until SMS is switched on the app shows the fixed test code
+  const sms = await smsLive();
   // support contacts, the emergency number and the booking rules the apps show
-  return { flags, ...(await publicSettings()) };
+  return { flags, ...(await publicSettings()), phoneCodes: sms ? { sms: true } : { sms: false, testCode: TEST_OTP_CODE } };
 }
