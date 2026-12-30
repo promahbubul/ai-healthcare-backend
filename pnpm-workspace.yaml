@@ -1,0 +1,10 @@
+# Install scripts pnpm may run (it skips any package not listed here).
+allowBuilds:
+  "@prisma/engines": true
+  argon2: true
+  esbuild: true
+  prisma: true
+
+# Versions forced for packages pulled in by dependencies (was npm's "overrides" in package.json).
+overrides:
+  effect: ^3.22.6

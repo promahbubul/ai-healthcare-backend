@@ -5,19 +5,19 @@ Product and technical plan: [redme.md](redme.md).
 
 ## Requirements
 
-- Node.js 22+
+- Node.js 22+ and pnpm (`corepack enable`; the version is pinned in `package.json`)
 - A MySQL 8 compatible database. The team uses TiDB Cloud; any MySQL 8 works.
 
 ## Getting started
 
 ```bash
-npm install                     # also runs `prisma generate`
+pnpm install                    # also runs `prisma generate`
 cp .env.example .env            # then fill DATABASE_URL, JWT_ACCESS_SECRET, HMAC_SECRET
-npx prisma migrate deploy       # create tables
-npm run db:seed                 # specialties + admin from SEED_ADMIN_* vars
-npm run db:seed:demo            # development only: 5 demo doctors with sessions, demo patient
+pnpm exec prisma migrate deploy # create tables
+pnpm db:seed                    # specialties + admin from SEED_ADMIN_* vars
+pnpm db:seed:demo               # development only: 5 demo doctors with sessions, demo patient
                                 #   patient +8801712345678 / Health123, doctor +8801812345678 / Doctor123
-npm run dev                     # http://localhost:5000
+pnpm dev                        # http://localhost:5000
 ```
 
 **Database:** put the TiDB Cloud URL in `DATABASE_URL` with
@@ -25,7 +25,7 @@ npm run dev                     # http://localhost:5000
 certificate. Tested on TiDB v8.5 (serverless): all migrations and tests pass.
 Automated tests use a separate database, `TEST_DATABASE_URL` (its name must
 contain `_test`), so test data never mixes with dev data. Create it once:
-`DATABASE_URL=<test url> npx prisma migrate deploy` and `npm run db:seed`.
+`DATABASE_URL=<test url> pnpm exec prisma migrate deploy` and `pnpm db:seed`.
 Run the same two commands on it after adding a new migration.
 
 Generate a secret:
@@ -47,15 +47,15 @@ For local scripts you can set `MFA_REQUIRED_ROLES=` (empty) to switch this off.
 
 | Script | What it does |
 | --- | --- |
-| `npm run dev` | Run with auto-reload |
-| `npm run build` / `npm start` | Compile to `dist/` and run |
-| `npm run typecheck` | TypeScript check |
-| `npm test` | Unit + HTTP tests (no database or AI credentials needed) |
-| `npm run test:integration` | End-to-end test of every API against `TEST_DATABASE_URL`: starts the server on port 5055 (`INTEGRATION_PORT`), runs patient, doctor, admin and support flows, then stops it. Needs `SEED_ADMIN_EMAIL`/`SEED_ADMIN_PASSWORD`; uses the fake AI provider and local storage. Adds `full-*@example.com` test data on each run |
-| `npm run prisma:migrate` | Create/apply a migration |
-| `npm run prisma:studio` | Browse the database |
-| `npm run db:seed` | Seed reference data |
-| `npm run db:seed:demo` | Development demo doctors, sessions and accounts (refuses production) |
+| `pnpm dev` | Run with auto-reload |
+| `pnpm build` / `pnpm start` | Compile to `dist/` and run |
+| `pnpm typecheck` | TypeScript check |
+| `pnpm test` | Unit + HTTP tests (no database or AI credentials needed) |
+| `pnpm test:integration` | End-to-end test of every API against `TEST_DATABASE_URL`: starts the server on port 5055 (`INTEGRATION_PORT`), runs patient, doctor, admin and support flows, then stops it. Needs `SEED_ADMIN_EMAIL`/`SEED_ADMIN_PASSWORD`; uses the fake AI provider and local storage. Adds `full-*@example.com` test data on each run |
+| `pnpm prisma:migrate` | Create/apply a migration |
+| `pnpm prisma:studio` | Browse the database |
+| `pnpm db:seed` | Seed reference data |
+| `pnpm db:seed:demo` | Development demo doctors, sessions and accounts (refuses production) |
 
 ## Structure
 
@@ -311,7 +311,7 @@ built yet.
 tunnel such as ngrok). The refund API has to be enabled by SSLCommerz for the
 store, and for a live store the server's IP must be whitelisted with them.
 `PAYMENT_PROVIDER=fake` is a stand-in gateway with a test page
-(`/payments/fake/:tranId`), used by `npm run test:integration`.
+(`/payments/fake/:tranId`), used by `pnpm test:integration`.
 
 ## Medical records
 
