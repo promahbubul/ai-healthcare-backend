@@ -145,6 +145,14 @@ function escapeAttr(value: string) {
 
 // ───────────────────────────── Claude ─────────────────────────────
 
+/**
+ * Why the safety classifier declined, for the log. stop_details can be other kinds too (the SDK
+ * added compaction details), and only a refusal carries a category.
+ */
+function refusalCategory(details: Anthropic.Beta.BetaMessage['stop_details']): string | null {
+  return details?.type === 'refusal' ? (details.category ?? null) : null;
+}
+
 class AnthropicProvider implements AiProvider {
   readonly name = 'anthropic';
   private client: Anthropic | null = null;
@@ -179,7 +187,7 @@ class AnthropicProvider implements AiProvider {
     const usage = { inputTokens: message.usage.input_tokens, outputTokens: message.usage.output_tokens };
 
     if (message.stop_reason === 'refusal') {
-      logger.warn({ category: message.stop_details?.category ?? null }, 'AI request declined by safety classifier');
+      logger.warn({ category: refusalCategory(message.stop_details) }, 'AI request declined by safety classifier');
       return { reply: { kind: 'refuse', text: '', citations: [] }, modelVersion: message.model, ...usage };
     }
     if (message.stop_reason === 'max_tokens' || !message.parsed_output) {
@@ -217,7 +225,7 @@ class AnthropicProvider implements AiProvider {
       outputTokens: message.usage.output_tokens,
     };
     if (message.stop_reason === 'refusal') {
-      logger.warn({ task: request.task, category: message.stop_details?.category ?? null }, 'AI request declined by safety classifier');
+      logger.warn({ task: request.task, category: refusalCategory(message.stop_details) }, 'AI request declined by safety classifier');
       return { output: null, refused: true, ...base };
     }
     if (message.stop_reason === 'max_tokens' || !message.parsed_output) {
