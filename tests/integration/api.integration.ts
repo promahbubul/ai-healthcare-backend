@@ -489,8 +489,18 @@ r = await call('POST', `/appointments/${a1}/intake`, { token: P.token, body: { c
 check('restarting a sent intake → 409', r.status === 409, r.body);
 r = await call('POST', `/appointments/${a1}/intake/answers`, { token: P.token, body: { answers: [] } });
 check('sending it twice → 409', r.status === 409, r.body);
+// An online visit can start any time on its own day (the doctor calls the queue), never on an
+// earlier day. The slot may fall today, so move the visit two days ahead for this check.
+{
+  const row = await prisma.appointment.findUniqueOrThrow({ where: { id: a1 }, select: { startsAt: true, endsAt: true } });
+  const later = 2 * 86_400_000;
+  await prisma.appointment.update({
+    where: { id: a1 },
+    data: { startsAt: new Date(row.startsAt.getTime() + later), endsAt: new Date(row.endsAt.getTime() + later) },
+  });
+}
 r = await call('POST', `/appointments/${a1}/start`, { token: D.token });
-check('start long before the time → refused', r.status === 409 || r.status === 400, r.body);
+check('start on an earlier day → refused', r.status === 409 || r.status === 400, r.body);
 // Move it to 10 minutes from now so check-in and start are allowed.
 const soon = new Date(Date.now() + 10 * 60_000);
 const row1 = await prisma.appointment.findUniqueOrThrow({ where: { id: a1 }, select: { startsAt: true, endsAt: true } });
