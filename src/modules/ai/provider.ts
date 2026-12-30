@@ -179,7 +179,7 @@ class AnthropicProvider implements AiProvider {
     const usage = { inputTokens: message.usage.input_tokens, outputTokens: message.usage.output_tokens };
 
     if (message.stop_reason === 'refusal') {
-      logger.warn({ category: message.stop_details?.category ?? null }, 'AI request declined by safety classifier');
+      logger.warn({ category: message.stop_details?.type === 'refusal' ? message.stop_details.category : null }, 'AI request declined by safety classifier');
       return { reply: { kind: 'refuse', text: '', citations: [] }, modelVersion: message.model, ...usage };
     }
     if (message.stop_reason === 'max_tokens' || !message.parsed_output) {
@@ -217,7 +217,7 @@ class AnthropicProvider implements AiProvider {
       outputTokens: message.usage.output_tokens,
     };
     if (message.stop_reason === 'refusal') {
-      logger.warn({ task: request.task, category: message.stop_details?.category ?? null }, 'AI request declined by safety classifier');
+      logger.warn({ task: request.task, category: message.stop_details?.type === 'refusal' ? message.stop_details.category : null }, 'AI request declined by safety classifier');
       return { output: null, refused: true, ...base };
     }
     if (message.stop_reason === 'max_tokens' || !message.parsed_output) {
